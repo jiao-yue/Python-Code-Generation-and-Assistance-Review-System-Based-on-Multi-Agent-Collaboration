@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   sync:
-    if: github.event.head_commit.message == 'chore: sync project snapshot'
+    if: "${{ github.event.head_commit.message == 'chore: sync project snapshot' }}"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
