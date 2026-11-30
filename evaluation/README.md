@@ -2,7 +2,7 @@
 
 本目录用于复现开题报告中的实验，不参与 Web 主链路的运行时依赖。
 
-> **当前状态（2026-11-30）**：110 题 ×G1–G4×3 采样（1320 条）、G5×3 采样（330 条）与缺陷集
+> **当前状态（2026-11-30）**：110 题 × G1–G4 × 3 采样（1320 条）、G5 × 3 采样（330 条）与缺陷集
 > 50+50×3 采样均已完成，无 FAILED。结果表与 CI 见 **[../docs/experiment-results.md](../docs/experiment-results.md)**；
 > 原始数据在 `storage/results/{main_v2_merged,g5_merged,defects_full_3s}`。
 > 若中断，可用 `scripts/resume_main_experiment.ps1` 或下面的 `--resume` 命令续跑。
@@ -44,12 +44,11 @@ python -m evaluation.run_ablation --source humaneval --offset 0 --limit 17 ...
 python -m evaluation.merge_results --inputs <各分片 ablation_runs.jsonl> \
     --output-dir storage/results/main_merged
 
-# 缺陷评测 dry-run / 全量（三视角 + 仲裁）
+# 缺陷评测 dry-run / 全量（单次、三视角、仲裁）
 python -m evaluation.run_defects --buggy-limit 2 --clean-limit 2
-python -m evaluation.run_defects --samples 3 --review-mode arbitration
-
-# 有/无仲裁的 FPR 消融
+python -m evaluation.run_defects --samples 3 --review-mode single
 python -m evaluation.run_defects --samples 3 --review-mode views
+python -m evaluation.run_defects --samples 3 --review-mode arbitration
 
 # 跨模型同链路 pilot（受本地模型速度限制，建议小子集并标注 pilot）
 python -m evaluation.cross_model --models deepseek,doubao,ollama \
