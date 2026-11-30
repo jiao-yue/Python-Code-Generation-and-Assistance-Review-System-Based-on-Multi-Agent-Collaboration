@@ -232,7 +232,7 @@ class ChatPipelineResult(BaseModel):
         return self.model_dump(mode="json")
 
     @classmethod
-    def from_state(cls, state: dict[str, Any]) -> "ChatPipelineResult":
+    def from_state(cls, state: dict[str, Any]) -> ChatPipelineResult:
         """把图状态整理成结果对象；流式中间态与最终态共用同一口径。
 
         缺失字段一律取默认值：流式推送时每个节点完成即可序列化“当前进度”，

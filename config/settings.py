@@ -124,6 +124,11 @@ PYTEST_TIMEOUT: int = int(os.getenv("PYTEST_TIMEOUT", "120"))  # pytest 子进�
 # 关闭后回退到单次 review_code 调用，便于对比与排查限流问题。
 REVIEW_PARALLEL: bool = os.getenv("REVIEW_PARALLEL", "1") == "1"
 REVIEW_MAX_WORKERS: int = int(os.getenv("REVIEW_MAX_WORKERS", "4"))
+# 第四路仲裁：仅当三视角结果在同行出现严重度/类型冲突时才调用一次模型。
+# 关闭后图链路与缺陷评测都退化为“三视角 + 规则去重”，用于 G5 有/无仲裁消融。
+REVIEW_ARBITRATION: bool = os.getenv("REVIEW_ARBITRATION", "1") == "1"
+# 单次仲裁最多处理多少组冲突，避免一次提示词过长；超出的组仍走确定性去重。
+REVIEW_ARBITRATION_MAX_GROUPS: int = int(os.getenv("REVIEW_ARBITRATION_MAX_GROUPS", "6"))
 # 评测结果导出上限；防止异常大的会话把内存打满。
 EXPORT_MAX_BYTES: int = int(os.getenv("EXPORT_MAX_BYTES", str(20 * 1024 * 1024)))
 
@@ -132,7 +137,10 @@ EXPORT_MAX_BYTES: int = int(os.getenv("EXPORT_MAX_BYTES", str(20 * 1024 * 1024))
 # 评测与消融实验配置
 # ---------------------------------------------------------------------------
 EVAL_DIR: Path = BASE_DIR / "evaluation"
-EVAL_DEFAULT_LIMIT: int = int(os.getenv("EVAL_DEFAULT_LIMIT", "40"))
+# 当前数据集规模：HumanEval 50 + MBPP 50 + 自建 10 = 110 题。
+EVAL_DEFAULT_LIMIT: int = int(os.getenv("EVAL_DEFAULT_LIMIT", "110"))
+# 论文实验默认重复采样次数（3 次可报告均值±标准差与置信区间）。
+EVAL_DEFAULT_SAMPLES: int = int(os.getenv("EVAL_DEFAULT_SAMPLES", "3"))
 EVAL_MAX_ROUNDS: int = int(os.getenv("EVAL_MAX_ROUNDS", str(MAX_ROUNDS)))
 EVAL_PYTEST_TIMEOUT: int = int(os.getenv("EVAL_PYTEST_TIMEOUT", str(PYTEST_TIMEOUT)))
 

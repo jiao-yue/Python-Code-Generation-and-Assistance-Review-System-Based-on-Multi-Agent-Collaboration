@@ -276,6 +276,7 @@ class ChatGraphState(TypedDict, total=False):
     questions: list[str]  # 需要用户补充回答的问题（为空表示可直接开工）
     answers: list[dict[str, str]]  # 用户对澄清问题的回答（问题 → 回答）
     skip_interrupt: bool  # 恢复执行时跳过再次中断
+    arbitration: bool  # 是否启用三视角后的第四路仲裁（G5 消融开关）
     solution_code: str  # 当前入口文件代码
     test_code: str  # 当前测试代码（Python pytest；其它语言可为空）
     project_files: list[ProjectFile]  # 当前多文件项目
@@ -609,11 +610,11 @@ def generate_node(state: ChatGraphState) -> dict[str, Any]:
 
 
 def review_node(state: ChatGraphState) -> dict[str, Any]:
-    """代码审核：检索规范 → 静态工具 + LLM 三视角 → 合并为一份审核报告。
+    """代码审核：检索规范 → 静态工具 + LLM 三视角 → 冲突仲裁 → 合并报告。
 
     默认让 spec/security/logic 三次模型调用并行执行，每个视角只接收自己的
-    指令；如果某次调用失败而其它视角成功，仍保留成功结果。全部失败时回退到
-    单次串行 review_code，保证链路不会因为并行改造而中断。
+    指令；三路结果若在同一处代码上出现严重度/类型冲突，再由第四路仲裁智能体
+    逐组裁决。没有冲突时跳过仲裁，不增加额外调用；某一路失败时保留其它结果。
     """
     llm = ChatLLMService()
     ws = ChatWorkspace(state["run_id"])
@@ -622,6 +623,7 @@ def review_node(state: ChatGraphState) -> dict[str, Any]:
     requirement = state["confirmed"].restated_requirement
     language = state.get("language", "python")
     is_project = state.get("project_type") == "project"
+    use_arbitration = bool(state.get("arbitration", settings.REVIEW_ARBITRATION))
     # RAG：先按代码风险信号检索规范片段，再把它作为审核依据注入提示词
     knowledge_hits = _retrieve_for_code(requirement, solution)
     ws.write_project(files, test)
@@ -629,98 +631,99 @@ def review_node(state: ChatGraphState) -> dict[str, Any]:
     llm_items: list[CodeReviewItem] = []
     if not llm.offline:
         if is_project:
-            if settings.REVIEW_PARALLEL:
-                view_items: list[CodeReviewItem] = []
-                errors: list[str] = []
-
-                def _review_project_one(view: str) -> list[CodeReviewItem]:
-                    try:
-                        return llm.review_project_view(
-                            view,
-                            files,
-                            requirement,
-                            language,
-                            knowledge_hits,
-                            state["confirmed"].acceptance_criteria,
-                        )
-                    except Exception as exc:  # 单视角失败不丢其它视角结果
-                        errors.append(f"{view}: {exc}")
-                        return []
-
-                workers = max(1, min(3, settings.REVIEW_MAX_WORKERS))
-                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="review") as pool:
-                    futures = [
-                        pool.submit(_review_project_one, view)
-                        for view in ("spec", "security", "logic")
-                    ]
-                    for future in futures:
-                        view_items += future.result()
-                if errors:
-                    print(f"[review] 部分视角失败，已保留成功结果：{errors}")
-                llm_items = view_items
-                if not view_items and errors:
-                    llm_items = llm.review_project(
-                        files,
-                        requirement,
-                        language,
-                        knowledge_hits,
-                        state["confirmed"].acceptance_criteria,
-                    ).items
-            else:
-                llm_items = llm.review_project(
-                    files,
-                    requirement,
-                    language,
-                    knowledge_hits,
-                    state["confirmed"].acceptance_criteria,
-                ).items
-        elif settings.REVIEW_PARALLEL and hasattr(llm, "review_code_view"):
-            view_items: list[CodeReviewItem] = []
-            errors: list[str] = []
-
-            def _review_one(view: str) -> list[CodeReviewItem]:
-                try:
-                    return llm.review_code_view(
-                        view,
-                        solution,
-                        requirement,
-                        test,
-                        knowledge_hits,
-                        state["confirmed"].acceptance_criteria,
-                    )
-                except Exception as exc:  # 单个视角失败不应丢掉其它视角的结果
-                    errors.append(f"{view}: {exc}")
-                    return []
-
-            workers = max(1, min(3, settings.REVIEW_MAX_WORKERS))
-            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="review") as pool:
-                futures = [pool.submit(_review_one, view) for view in ("spec", "security", "logic")]
-                for future in futures:
-                    view_items += future.result()
-            if errors:
-                print(f"[review] 部分视角失败，已保留成功结果：{errors}")
-            if view_items:
-                llm_items = view_items
-            elif errors:
-                # 三个视角全部失败时退回一次串行调用；仍失败则让异常向上抛，由接口展示。
-                llm_items = llm.review_code(
-                    solution,
-                    requirement,
-                    test,
-                    knowledge_hits,
-                    state["confirmed"].acceptance_criteria,
-                ).items
+            llm_items = _review_project_views(
+                llm, files, requirement, language, knowledge_hits, state
+            )
         else:
-            llm_items = llm.review_code(
-                solution,
-                requirement,
-                test,
-                knowledge_hits,
-                state["confirmed"].acceptance_criteria,
-            ).items
+            llm_items = _review_code_views(
+                llm, solution, requirement, test, knowledge_hits, state, use_arbitration
+            )
     # 此时还没跑 pytest，测试结果传 None；检索命中随报告返回前端
     report = _assemble_report(tool_items, llm_items, None, knowledge_hits)
     return {"review": report}
+
+
+def _review_code_views(
+    llm: ChatLLMService,
+    solution: str,
+    requirement: str,
+    test: str,
+    knowledge_hits: list[RagHit],
+    state: ChatGraphState,
+    use_arbitration: bool,
+) -> list[CodeReviewItem]:
+    """单文件三视角并行审查（可选仲裁）；仅审核模式与生成模式共用。"""
+    confirmed = state.get("confirmed")
+    criteria = list(confirmed.acceptance_criteria) if confirmed else []
+    if not (settings.REVIEW_PARALLEL and hasattr(llm, "review_code_view")):
+        return llm.review_code(solution, requirement, test, knowledge_hits, criteria).items
+
+    view_items: list[CodeReviewItem] = []
+    errors: list[str] = []
+
+    def _review_one(view: str) -> list[CodeReviewItem]:
+        try:
+            return llm.review_code_view(view, solution, requirement, test, knowledge_hits, criteria)
+        except Exception as exc:  # 单个视角失败不应丢掉其它视角的结果
+            errors.append(f"{view}: {exc}")
+            return []
+
+    workers = max(1, min(3, settings.REVIEW_MAX_WORKERS))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="review") as pool:
+        futures = [pool.submit(_review_one, view) for view in ("spec", "security", "logic")]
+        for future in futures:
+            view_items += future.result()
+    if errors:
+        print(f"[review] 部分视角失败，已保留成功结果：{errors}")
+    if view_items:
+        if use_arbitration:
+            view_items, _ = llm.arbitrate_review(
+                view_items, solution, requirement, settings.REVIEW_ARBITRATION_MAX_GROUPS
+            )
+        return view_items
+    if errors:
+        # 三个视角全部失败时退回一次串行调用；仍失败则让异常向上抛，由接口展示。
+        return llm.review_code(solution, requirement, test, knowledge_hits, criteria).items
+    return []
+
+
+def _review_project_views(
+    llm: ChatLLMService,
+    files: list[ProjectFile],
+    requirement: str,
+    language: str,
+    knowledge_hits: list[RagHit],
+    state: ChatGraphState,
+) -> list[CodeReviewItem]:
+    """多文件项目的三视角并行审查；项目按文件定位，暂不做跨文件仲裁。"""
+    criteria = state["confirmed"].acceptance_criteria
+    if not settings.REVIEW_PARALLEL:
+        return llm.review_project(files, requirement, language, knowledge_hits, criteria).items
+
+    view_items: list[CodeReviewItem] = []
+    errors: list[str] = []
+
+    def _review_project_one(view: str) -> list[CodeReviewItem]:
+        try:
+            return llm.review_project_view(
+                view, files, requirement, language, knowledge_hits, criteria
+            )
+        except Exception as exc:  # 单视角失败不丢其它视角结果
+            errors.append(f"{view}: {exc}")
+            return []
+
+    workers = max(1, min(3, settings.REVIEW_MAX_WORKERS))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="review") as pool:
+        futures = [pool.submit(_review_project_one, view) for view in ("spec", "security", "logic")]
+        for future in futures:
+            view_items += future.result()
+    if errors:
+        print(f"[review] 部分视角失败，已保留成功结果：{errors}")
+    if view_items:
+        return view_items
+    if errors:
+        return llm.review_project(files, requirement, language, knowledge_hits, criteria).items
+    return []
 
 
 def test_node(state: ChatGraphState) -> dict[str, Any]:
@@ -841,7 +844,15 @@ def review_only_node(state: ChatGraphState) -> dict[str, Any]:
     if llm.offline:
         llm_items: list[CodeReviewItem] = []
     else:
-        llm_items = llm.review_code(code, requirement, test, knowledge_hits).items
+        llm_items = _review_code_views(
+            llm,
+            code,
+            requirement,
+            test,
+            knowledge_hits,
+            state,
+            bool(state.get("arbitration", settings.REVIEW_ARBITRATION)),
+        )
     report = _assemble_report(tool_items, llm_items, None, knowledge_hits)
     return {"review": report, "solution_code": code, "test_code": test, "status": "RUNNING"}
 
@@ -990,6 +1001,7 @@ def _initial_state(
     skip_interrupt: bool = False,
     confirmed_override: ConfirmedRequirement | None = None,
     test_code_override: str = "",
+    arbitration: bool | None = None,
 ) -> ChatGraphState:
     """组装图的初始状态。"""
     return {
@@ -1001,6 +1013,7 @@ def _initial_state(
         "round": 0,
         "versions": [],
         "skip_interrupt": skip_interrupt,
+        "arbitration": settings.REVIEW_ARBITRATION if arbitration is None else bool(arbitration),
         "confirmed_override": confirmed_override,
         "test_code_override": test_code_override,
     }
@@ -1015,6 +1028,7 @@ def run_chat_pipeline(
     skip_interrupt: bool = False,
     confirmed_override: ConfirmedRequirement | None = None,
     test_code_override: str = "",
+    arbitration: bool | None = None,
 ) -> ChatGraphState:
     """一次性执行新链路，返回完整状态（便于测试与脚本调用）。"""
     init = _initial_state(
@@ -1025,6 +1039,7 @@ def run_chat_pipeline(
         skip_interrupt,
         confirmed_override,
         test_code_override,
+        arbitration,
     )
     config = {"configurable": {"thread_id": thread_id or uuid.uuid4().hex[:12]}}
     return CHAT_GRAPH.invoke(init, config)
@@ -1040,6 +1055,7 @@ def stream_chat_pipeline(
     skip_interrupt: bool = False,
     confirmed_override: ConfirmedRequirement | None = None,
     test_code_override: str = "",
+    arbitration: bool | None = None,
 ) -> Iterator[dict[str, Any]]:
     """逐节点产出事件；遇到需求中断时产出 interrupt 事件并结束本次流。
 
@@ -1059,6 +1075,7 @@ def stream_chat_pipeline(
         skip_interrupt,
         confirmed_override,
         test_code_override,
+        arbitration,
     )
     final_state: dict[str, Any] = dict(init)
     # 有回答时用 Command 从断点恢复；否则从初始状态开始一次新运行

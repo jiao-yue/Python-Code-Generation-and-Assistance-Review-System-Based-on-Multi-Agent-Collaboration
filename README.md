@@ -83,9 +83,9 @@ python -m uvicorn api.server:app --host 127.0.0.1 --port 8000
 | 定向修复 | 按问题清单做最小化补丁，重新生成多文件项目，保留可回退版本 |
 | 结果导出 | 会话结果一键导出 ZIP，包含需求、各轮 `files/` 项目文件、审核报告、检查结果与 manifest |
 | 流式输出 | 每个节点完成即推送 `partial` 当前进度，前端带光标逐行揭示，收尾后切换完整答案与导出按钮 |
-| 基准评测 | 15 HumanEval + 15 MBPP + 10 自测任务，使用官方 pytest 作为客观判据 |
-| 消融实验 | G1 直接生成 / G2 +pytest 修复 / G3 +静态规则 / G4 完整链路，输出 Pass@1、可运行率、收敛率等 |
-| 缺陷评测 | 20 个注入缺陷 + 20 个 clean 对照，输出规则/LLM/联合审查的 Recall 与 FPR |
+| 基准评测 | 50 HumanEval + 50 MBPP + 10 自测任务（共 110 题），使用官方 pytest 作为客观判据 |
+| 消融实验 | G1 直接生成 / G2 +pytest 修复 / G3 +静态规则 / G4 完整链路（无仲裁）/ G5 +第四路仲裁，输出 Pass@1、置信区间、可运行率、收敛率等 |
+| 缺陷评测 | 50 个注入缺陷 + 50 个 clean 对照，输出规则/LLM/联合审查的 Recall、FPR、Wilson 95% CI 与分视角召回 |
 | 实验持久化 | 消融与缺陷结果写入 MySQL `experiment_batches` / `experiment_runs` / `defect_metrics` |
 | RAG 规范检索 | Chroma 持久集合 + 本地哈希向量 + BM25 + 查询扩展 + MMR；生成与审核阶段注入规范条款 |
 | 附件上传 | 单次最多 5 个文件；支持 DOCX/XLSX/XLS/PDF/图片/文本与代码，可用于生成需求或只审核代码 |
@@ -97,6 +97,11 @@ python -m uvicorn api.server:app --host 127.0.0.1 --port 8000
 | 持久记忆 | 会话与消息持久化到 MySQL，新建即落库，刷新/重开浏览器不丢失 |
 | 连续编号 | 消息主键按“会话→轮次→原序”重排为连续整数，删除后自动重排、无空洞 |
 | 离线兜底 | 未配置 API Key 或 `FORCE_MOCK=1` 时使用内置 Mock，整条链路仍可完整运行 |
+
+> **实验状态（2026-11-30）**：主实验 110 题 ×G1–G4×3 采样（1320 条）与 G5×3 采样（330 条）已完成，
+> 无 FAILED；缺陷集 50 buggy + 50 clean ×3 采样也已完成。核心结果：G1 67.27%、G2 84.85%、
+> G3 81.21%、G4 91.52%、G5 91.82%；三视角缺陷 Recall 96%、FPR 30%，仲裁未进一步降低 FPR。
+> 完整表格、95% CI、复现命令与限制见 **[docs/experiment-results.md](docs/experiment-results.md)**。
 
 ### 代码审核如何参考 EEC
 
@@ -238,47 +243,60 @@ ZIP 内容：
 
 | 组成 | 说明 |
 | --- | --- |
-| `datasets/humaneval15.jsonl` | 15 道官方 HumanEval，官方 `check(candidate)` 转 pytest |
-| `datasets/mbpp15.jsonl` | 15 道官方 MBPP，自动推断函数名并拼接官方断言 |
+| `datasets/humaneval.jsonl` | 50 道官方 HumanEval（可参数化重建至 164），官方 `check(candidate)` 转 pytest |
+| `datasets/mbpp.jsonl` | 50 道官方 MBPP（可参数化重建至 974），自动推断函数名并拼接官方断言 |
 | `datasets/self10.jsonl` | 10 道自建任务，覆盖空值、边界、字符串、搜索等场景 |
 | `build_datasets.py` | 从官方原始文件重建固定子集，`--validate` 会逐题跑参考实现 |
-| `runner.py` | G1–G4 变体运行器；G4 直接走生产 LangGraph |
-| `metrics.py` | Pass@1、可运行率、测试通过率、平均修复轮次、收敛率与 CSV/Markdown |
-| `defect_sets/cases20.jsonl` | 20 个注入缺陷 + 20 个 clean 对照 |
-| `defect_eval.py` | 规则/LLM/联合审查的 Recall 与 FPR |
+| `runner.py` | G1–G5 变体运行器；G4/G5 直接走生产 LangGraph，G5 额外启用仲裁 |
+| `metrics.py` | Pass@1、Wilson/任务级 bootstrap 95% CI、可运行率、测试通过率、修复轮次、收敛率与分来源汇总 |
+| `defect_sets/cases.jsonl` | 50 个注入缺陷（40 logic + 5 spec + 5 security）+ 50 个 clean 对照 |
+| `defect_eval.py` | 规则/LLM/联合审查的 Recall 与 FPR；支持 `single/views/arbitration` 三种审查路径 |
+| `review_arbiter` | 三视角冲突检测与仲裁裁决（`services/review_arbiter.py`） |
 | `store.py` | MySQL 实验批次、逐题结果、缺陷指标持久化 |
 
 开题报告要求与代码、数据、验证命令的逐条对照见
-[`docs/requirements-traceability.md`](docs/requirements-traceability.md)。
+[`docs/requirements-traceability.md`](docs/requirements-traceability.md)；
+架构、职责矩阵与状态机形式化见
+[`docs/architecture-formalization.md`](docs/architecture-formalization.md)。
 
 分组定义：
 
 - **G1**：单智能体直接生成，不审核、不修复；
 - **G2**：生成 + pytest，失败后只按 pytest 失败信息修复；
 - **G3**：生成 + Ruff/Bandit/ast + pytest，失败后按规则问题修复；
-- **G4**：完整生产链路（静态 + 三视角 LLM + pytest + 修复）。
+- **G4**：生产链路（静态 + 三视角 LLM + pytest + 修复），关闭第四路仲裁；
+- **G5**：G4 + 第四路仲裁，只在三视角出现冲突时调用一次仲裁模型。
 
 运行命令：
 
 ```powershell
-# 重建并校验 40 道题（原始文件缺失时会自动下载）
+# 重建并校验 110 道题（原始文件缺失时会自动下载）
 python -m evaluation.build_datasets --validate
 
 # 3 题 dry-run，先确认链路与费用
 python -m evaluation.run_ablation --limit 3
 
-# 全量 40 题 × 4 组
-python -m evaluation.run_ablation
+# 主实验：110 题 × G1–G4 × 3 采样（支持分片与 --resume）
+python -m evaluation.run_ablation --groups G1,G2,G3,G4 --samples 3 --output-dir storage/results/main
+python -m evaluation.run_ablation --groups G1,G2,G3,G4 --samples 3 --output-dir storage/results/main --resume
+# 充值后一键续跑 7 个分片并合并（脚本会先查 DeepSeek 余额）
+powershell -ExecutionPolicy Bypass -File scripts/resume_main_experiment.ps1
+# G5 仲裁单独跑，避免和主实验的 --resume 混在一起
+python -m evaluation.run_ablation --groups G5 --samples 3 --output-dir storage/results/g5
 
 # 缺陷评测 dry-run（2 个 buggy + 2 个 clean）
 python -m evaluation.run_defects --buggy-limit 2 --clean-limit 2
 
-# 全量 20 buggy + 20 clean
-python -m evaluation.run_defects
+# 全量 50 buggy + 50 clean，三视角 + 仲裁，3 次采样
+python -m evaluation.run_defects --samples 3 --review-mode arbitration
+
+# 有/无仲裁的 FPR 消融
+python -m evaluation.run_defects --samples 3 --review-mode views
 ```
 
-全量真实实验会调用 160 次生成/修复和 40 次缺陷审查，产生 API 费用与较长耗时；
+全量真实实验会调用大量生成/修复/审查请求，产生 API 费用与较长耗时；
 仓库默认不附带全量真实结果，需在确认模型额度后手动执行。
+`--resume` 会读取 `ablation_runs.partial.jsonl`，按 `(task_id, group, sample_idx)` 跳过已完成项。
 
 结果写入 `storage/results/ablation_<时间>/` 与 `storage/results/defects_<时间>/`，
 包括汇总 CSV、逐题 CSV、原始 JSONL 和 Markdown 报告；默认同时写入 MySQL 实验表。
@@ -456,25 +474,29 @@ Graduation Project/
 │   ├── rag_retriever.py       # 上传知识加载、Chroma + 混合检索 + MMR、失败重试
 │   ├── rag_eval.py            # Recall/MRR/nDCG/冗余度与三模式对比
 │   ├── review_scorecard.py    # 确定性评分卡与低置信度过滤
+│   ├── review_arbiter.py      # 三视角冲突检测与第四路仲裁
 │   ├── test_runner.py         # pytest 子进程执行与 JUnit 解析
 │   ├── project_runner.py      # Java/C/HTML/Python 项目级编译与静态检查
 │   ├── language_detect.py     # 目标语言与项目形态识别
 │   ├── test_data_cleanup.py   # 只清理 test_ 前缀的测试会话与评测批次
 │   └── static_analysis/       # Ruff / Bandit / ast 统一封装
 ├── evaluation/                # 评测与消融子系统
-│   ├── datasets/              # 15 HumanEval + 15 MBPP + 10 自测任务
-│   ├── defect_sets/           # 20 注入缺陷 + 20 clean 对照
+│   ├── datasets/              # 50 HumanEval + 50 MBPP + 10 自测任务
+│   ├── defect_sets/           # 50 注入缺陷 + 50 clean 对照
 │   ├── build_datasets.py      # 官方数据转固定子集并校验
 │   ├── build_defect_cases.py  # 缺陷变异与标签生成
 │   ├── datasets.py            # 任务加载与需求契约转换
-│   ├── runner.py              # G1–G4 运行器
-│   ├── metrics.py             # 指标聚合与 CSV/Markdown
-│   ├── defect_eval.py         # Recall/FPR 评估
-│   ├── run_ablation.py        # 消融 CLI
+│   ├── runner.py              # G1–G5 运行器
+│   ├── metrics.py             # 指标聚合、bootstrap/Wilson CI 与 CSV/Markdown
+│   ├── defect_eval.py         # Recall/FPR 与分视角评估
+│   ├── cross_model.py         # 跨模型同链路对比
+│   ├── merge_results.py       # 分片结果合并
+│   ├── run_ablation.py        # 消融 CLI（分片/续跑）
 │   ├── run_defects.py         # 缺陷评测 CLI
 │   └── store.py               # MySQL 实验表持久化
 ├── scripts/
 │   ├── evaluate_rag.py        # RAG 评估 CLI
+│   ├── resume_main_experiment.ps1 # 充值后一键续跑主实验并合并
 │   ├── cleanup_test_data.py   # 手动清理 test_ 前缀测试数据
 │   ├── cleanup_rag.py         # 清理 Chroma 已废弃的 HNSW 分段目录
 │   └── rag_eval_cases.json    # 20 条标注查询
@@ -482,6 +504,8 @@ Graduation Project/
 │   ├── user-manual.md         # 项目使用手册：安装、生成/审核、附件、导出与排障
 │   ├── full-chain-validation.md # 真实 API 全链路验证记录
 │   ├── rag-cases.md           # GitHub RAG 案例调研与落地记录
+│   ├── architecture-formalization.md # 架构图、职责矩阵与状态机形式化
+│   ├── experiment-results.md  # 主实验/G5/缺陷集的最终结果与 CI
 │   └── requirements-traceability.md  # 开题报告要求与实现对照
 ├── tests/
 │   ├── conftest.py            # 测试会话收尾：清理 test_ 前缀数据
@@ -490,14 +514,15 @@ Graduation Project/
 │   ├── test_interrupt.py      # 中断与恢复
 │   ├── test_uploads.py        # 真实 Office/PDF、OCR 桩、MD5、清单回滚、multipart 与索引重试
 │   ├── test_export.py         # ZIP 导出与接口
-│   ├── test_parallel_review.py# 三路审查提示词、去重与视角强制
-│   ├── test_evaluation.py     # G1–G4、指标聚合与 G4 生产图
+│   ├── test_parallel_review.py# 三路审查提示词、去重、冲突检测与仲裁
+│   ├── test_evaluation.py     # G1–G5、指标聚合与生产图闭环
 │   └── verify_chat_loop.py    # 确定性验证“审核→测试→修复”闭环
 ├── storage/                   # 运行期产物（自动重建，不入库）
 │   ├── generated/             # 每次运行的独立临时工程
 │   ├── uploads/               # 附件原件、纯文本、RAG Markdown 与 manifest
 │   ├── backups/               # 清理前的数据库与向量库备份（不提交）
 │   └── rag/                   # Chroma 持久索引（自动重建）
+├── LICENSE                    # MIT
 ├── requirements.txt
 ├── pyproject.toml
 ├── uv.lock
@@ -694,7 +719,7 @@ python -m uvicorn api.server:app --host 127.0.0.1 --port 8000
 
 ```powershell
 ruff check .                    # 代码规范检查
-pytest                          # 全量测试（当前 77 项；结束后自动清理 test_ 前缀数据）
+pytest                          # 全量测试（当前 89 项；结束后自动清理 test_ 前缀数据）
 python -m compileall -q api config graph models prompts services scripts evaluation
 node --check web/app.js         # 前端 JavaScript 语法检查
 python -m scripts.evaluate_rag  # RAG 检索评估
@@ -702,7 +727,7 @@ python -m evaluation.run_ablation --limit 3   # 消融 dry-run
 python -m evaluation.run_defects --buggy-limit 2 --clean-limit 2
 ```
 
-当前测试集共 **77 项**，覆盖：
+当前测试集共 **89 项**，覆盖：
 
 - 主链路生成、仅审核、离线兜底、模型 JSON 对象校验与生成结果重试；
 - 本地 Ollama 无 Key 仍在线、JSON/纯文本请求分流（`tests/test_local_provider.py`）；
@@ -710,10 +735,10 @@ python -m evaluation.run_defects --buggy-limit 2 --clean-limit 2
 - pytest 失败转阻断项、修复节点拿到失败原因；
 - 空测试文件清理、旧 JUnit 报告隔离；
 - RAG 查询扩展、SQL 信号命中、混合检索、MMR 与三模式评估指标；
-- 三路审查提示词隔离、同问题去重与模型视角强制；
+- 三路审查提示词隔离、同问题去重、跨视角冲突检测与第四路仲裁；
 - 会话结果 ZIP 导出、`latest/all` 范围与接口错误处理；
 - 多语言识别、四语言离线项目、HTML 本地资源检查、路径穿越拒绝、Java/C 非交互运行、多文件 ZIP 结构；
-- G1–G4 分组差异、G4 生产图闭环、指标聚合；
+- G1–G5 分组差异、G4 生产图闭环、多采样任务级聚合与置信区间；
 - 真实 DOCX/XLSX/XLS/PDF 解析、Excel 原始行号与公式保留、PDF 单页 OCR 异常隔离；
 - 图片/扫描 PDF OCR 桩、文本编码、图片 OCR 无文字提示；
 - 原始字节 MD5 去重、同名不同内容、重复上传不重写 manifest、清单失败回滚；
@@ -736,6 +761,27 @@ OCR 单元测试使用可重复桩，真实 RapidOCR 中英文识别另行做端
 7. 超轮次不收敛时 best-effort 输出当前最优代码与未解决清单，不挂起；
 8. 附件原件、对话纯文本与 RAG Markdown 分离，MD5 仅用于内容去重，只有用户显式入库的资料才进入长期索引；
 9. 前端保持豆包式简洁富文本、用户右/助手左，纯文字、无图片/logo，流式揭示与交互统一维护在 `web/` 下。
+
+### 已知局限（论文 limitation 的直接来源）
+
+1. **多智能体的边界**：spec/security/logic 是同一 LLM 的三种独立提示词调用，共享代码与需求，
+   但不是三个独立部署的模型；它们没有各自长期记忆，工具（Ruff/Bandit/ast/pytest）也是共享的。
+   系统真正的智能体间交互是“三路候选 → 冲突组 → 第四路仲裁”，论文中应按此边界表述。
+2. **RAG 向量不是语义 embedding**：默认使用本地字符 2/3-gram 哈希向量，优点是离线、零依赖、
+   可复现，缺点是无法识别同义改写。它在本系统中是“规范条款召回”的轻量方案，不作为语义检索的
+   最强基线；若需语义检索，可替换为本地 sentence-transformers，但会增加模型体积与启动时间。
+3. **仲裁的增益边界**：G5 的 Pass@1 与 G4 基本持平（91.82% vs 91.52%，逐题 6 胜 7 负 97 平）；
+   缺陷集里仲裁的 FPR 32% 也未优于三视角的 30%。仲裁能减少冲突/重复项与修复轮次，但不能
+   清除“不冲突的误报”，论文中不能把它写成提升正确率或降低 FPR 的主贡献。
+4. **跨模型对比规模有限**：受本机 Ollama CPU/GPU 混合推理速度与云端额度限制，跨模型只完成了
+   单题级 smoke，未形成可引用的同规模对比；主实验结论只成立于 DeepSeek 全量数据。
+5. **用户研究未做**：仓库未包含 SUS/可用性用户实验；若论文需要，应单独招募 5–10 名受试者并
+   预注册问卷与任务脚本，不能把现有 smoke 结果当作可用性证据。
+
+## 许可证
+
+本项目采用 [MIT License](LICENSE)。HumanEval 与 MBPP 评测数据遵循各自上游许可，
+详见 `evaluation/datasets/SOURCES.md`。
 
 
 

@@ -1,10 +1,11 @@
 """
 共享数据模型（新聊天链路的“公共积木”）。
 
-这里只放各模块都会用到的三个基础结构，让其它文件的导入更清晰：
-    1. Severity       —— 严重等级枚举（阻断 / 主要 / 次要）；
-    2. ToolFinding    —— 静态工具（Ruff/Bandit/ast）发现的一条问题；
-    3. PytestResult   —— pytest 运行结束后的结构化结果。
+这里只放各模块都会用到的基础结构，让其它文件的导入更清晰：
+    1. LANGUAGE_LABELS —— 目标语言展示名（提示词与服务层共用，避免包级循环依赖）；
+    2. Severity       —— 严重等级枚举（阻断 / 主要 / 次要）；
+    3. ToolFinding    —— 静态工具（Ruff/Bandit/ast）发现的一条问题；
+    4. PytestResult   —— pytest 运行结束后的结构化结果。
 
 业务专属模型（需求、审核报告、版本等）见 models/chat_schemas.py。
 """
@@ -14,6 +15,13 @@ from __future__ import annotations
 from enum import StrEnum
 
 from pydantic import BaseModel, Field
+
+LANGUAGE_LABELS: dict[str, str] = {
+    "python": "Python",
+    "java": "Java",
+    "c": "C",
+    "html": "HTML / CSS / JavaScript",
+}
 
 
 class Severity(StrEnum):

@@ -9,13 +9,6 @@ from __future__ import annotations
 
 import re
 
-LANGUAGE_LABELS: dict[str, str] = {
-    "python": "Python",
-    "java": "Java",
-    "c": "C",
-    "html": "HTML / CSS / JavaScript",
-}
-
 _PROJECT_HINTS = (
     # 这些词是“用户想要一个完整工程”的强信号。
     # 例如“做一个待办项目”“写个网页”“带文件结构的管理系统”，

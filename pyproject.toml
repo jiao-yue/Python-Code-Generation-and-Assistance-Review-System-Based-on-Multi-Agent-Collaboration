@@ -49,7 +49,8 @@ addopts = "-q"
 target-version = "py313"
 line-length = 100
 # storage 仅存放运行期产物（生成代码、下载资料、日志、结果），不是应用源码，不纳入检查
-extend-exclude = ["storage"]
+# .doc_edit_work / _work 存放本地文档编辑中间稿、论文模板与一次性脚本，不属于项目代码
+extend-exclude = ["storage", ".doc_edit_work", "_work"]
 
 [tool.ruff.lint]
 # E/F：基础错误与未用变量；I：导入排序；UP：现代语法；B：常见陷阱；SIM：可简化；PERF：性能

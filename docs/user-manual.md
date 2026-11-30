@@ -355,7 +355,7 @@ python -m compileall -q api config graph models prompts services scripts evaluat
 node --check web/app.js
 ```
 
-当前全量单元测试为 77 项。测试结束会清理 `test_` 前缀的测试数据；也可手动执行：
+当前全量单元测试为 89 项。测试结束会清理 `test_` 前缀的测试数据；也可手动执行：
 
 ```powershell
 python -m scripts.cleanup_test_data

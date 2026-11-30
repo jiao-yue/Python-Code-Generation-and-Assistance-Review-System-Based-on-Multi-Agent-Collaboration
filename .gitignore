@@ -36,6 +36,13 @@ storage/generated/
 storage/logs/
 storage/results/
 storage/downloads/
+storage/backups/
+# 官方原始数据体积较大，构建脚本会自动下载；不提交到仓库
+evaluation/datasets/raw/
+# 开题报告本地编辑中间稿
+.doc_edit_work/
+# 本地论文模板、外部仓库镜像与临时审计脚本
+_work/
 # RAG 向量索引、调研下载资料、评估报告都是运行期/本地产物，不提交
 storage/rag/
 storage/uploads/
