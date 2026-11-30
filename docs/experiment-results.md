@@ -21,6 +21,8 @@
 ```powershell
 python -m evaluation.run_ablation --groups G1,G2,G3,G4 --samples 3 --output-dir storage/results/main
 python -m evaluation.run_ablation --groups G5 --samples 3 --output-dir storage/results/g5
+python -m evaluation.run_defects --samples 3 --review-mode single
+python -m evaluation.run_defects --samples 3 --review-mode views
 python -m evaluation.run_defects --samples 3 --review-mode arbitration
 ```
 
