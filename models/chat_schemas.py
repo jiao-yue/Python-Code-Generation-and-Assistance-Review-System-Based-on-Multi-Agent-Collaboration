@@ -206,7 +206,14 @@ class ChatVersion(BaseModel):
 class ChatPipelineResult(BaseModel):
     """新链路最终结果：需求、全部版本、最终代码、审核与测试。"""
 
-    mode: str = Field(description="模式：generate（生成）/ review（仅审核）")
+    mode: str = Field(
+        description="模式：generate（生成）/ review（仅审核）/ chat（智能对话，自动识别意图）"
+    )
+    intent: str = Field(
+        default="",
+        description="实际意图：chat（普通聊天）/ generate（代码生成）/ review（代码审核）",
+    )
+    chat_reply: str = Field(default="", description="普通聊天的文字回复（仅 chat 意图）")
     run_id: str = Field(description="运行 ID")
     status: str = Field(description="最终状态：COMPLETED/BEST_EFFORT")
     requirement: ConfirmedRequirement | None = Field(
@@ -240,6 +247,9 @@ class ChatPipelineResult(BaseModel):
         """
         return cls(
             mode=state.get("mode", "generate"),
+            # 显式模式（generate/review）下意图等于模式；智能对话模式由分类节点写入
+            intent=state.get("intent") or state.get("mode", "generate"),
+            chat_reply=state.get("chat_reply", ""),
             run_id=state.get("run_id", ""),
             status=state.get("status", "COMPLETED"),
             requirement=state.get("confirmed"),
