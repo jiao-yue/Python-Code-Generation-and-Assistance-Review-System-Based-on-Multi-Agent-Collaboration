@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
@@ -7,10 +7,64 @@
   <!-- 声明无站点图标，避免浏览器自动请求 favicon.ico 产生 404，且不引入任何图片 -->
   <link rel="icon" href="data:," />
   <!-- 带版本号，强制浏览器加载最新样式，避免外部浏览器缓存导致页面无样式 -->
-  <link rel="stylesheet" href="/static/styles.css?v=19" />
+  <link rel="stylesheet" href="/static/styles.css?v=20" />
 </head>
 <body>
-  <div class="app">
+  <!-- ============ 登录 / 注册界面（未登录时显示） ============ -->
+  <div class="auth-overlay" id="authOverlay">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <h1>代码协同审查</h1>
+        <p>多智能体多语言代码生成与辅助审查系统</p>
+      </div>
+      <div class="auth-tabs" role="tablist">
+        <button type="button" class="auth-tab active" id="loginTab" data-auth-tab="login">
+          登录
+        </button>
+        <button type="button" class="auth-tab" id="registerTab" data-auth-tab="register">
+          注册
+        </button>
+      </div>
+      <form id="authForm" novalidate>
+        <label class="auth-field">
+          <span>用户名</span>
+          <input id="authUsername" name="username" type="text" maxlength="32"
+            autocomplete="username" placeholder="3–32 位中文、字母、数字或下划线" required />
+        </label>
+        <label class="auth-field auth-register-only" hidden>
+          <span>显示名称（可选）</span>
+          <input id="authDisplayName" name="displayName" type="text" maxlength="32"
+            placeholder="默认使用用户名" />
+        </label>
+        <label class="auth-field auth-register-only" hidden>
+          <span>邮箱（可选）</span>
+          <input id="authEmail" name="email" type="email" maxlength="120"
+            autocomplete="email" placeholder="用于个人资料展示" />
+        </label>
+        <label class="auth-field">
+          <span>密码</span>
+          <div class="auth-password-wrap">
+            <input id="authPassword" name="password" type="password" maxlength="72"
+              autocomplete="current-password" placeholder="至少 6 位" required />
+            <button type="button" class="auth-eye" id="togglePasswordBtn"
+              title="显示或隐藏密码">显示</button>
+          </div>
+        </label>
+        <label class="auth-field auth-register-only" hidden>
+          <span>确认密码</span>
+          <input id="authConfirmPassword" name="confirmPassword" type="password"
+            maxlength="72" autocomplete="new-password" placeholder="再次输入密码" />
+        </label>
+        <p class="auth-error" id="authError" hidden></p>
+        <button type="submit" class="auth-submit" id="authSubmitBtn">登录</button>
+      </form>
+      <p class="auth-tip">
+        登录后，对话记录与代码结果会保存到你的个人账户，换浏览器登录也能继续查看。
+      </p>
+    </div>
+  </div>
+
+  <div class="app" id="appRoot" hidden>
 
     <!-- ============ 左侧窄边栏 ============ -->
     <aside class="sidebar">
@@ -26,15 +80,27 @@
 
       <div class="mode-switch" id="modeSwitch">
         <button class="mode-btn active" data-mode="generate">
-          <div><b>代码生成</b><small>需求→生成→审核→测试</small></div>
+          <div><b>代码生成</b><small>智能体对话 · 需求→生成→审核→测试</small></div>
         </button>
         <button class="mode-btn" data-mode="review">
-          <div><b>只审核代码</b><small>粘贴代码→审查/测试</small></div>
+          <div><b>只审核代码</b><small>智能体对话 · 粘贴代码→审查/测试</small></div>
         </button>
       </div>
 
       <div class="history-title">历史对话</div>
       <div class="history-list" id="historyList"></div>
+
+      <div class="user-box" id="userBox">
+        <div class="user-avatar" id="userAvatar">我</div>
+        <div class="user-info">
+          <strong id="userDisplayName">未登录</strong>
+          <span id="userHandle"></span>
+        </div>
+        <div class="user-actions">
+          <button type="button" class="user-action-btn" id="profileBtn" title="账户设置">设置</button>
+          <button type="button" class="user-action-btn" id="logoutBtn" title="退出登录">退出</button>
+        </div>
+      </div>
 
       <div class="sidebar-footer" id="healthBox">
         <span class="dot"></span><span id="healthText">正在连接…</span>
@@ -45,18 +111,18 @@
     <main class="main">
       <header class="chat-header">
         <h1 id="chatTitle">代码生成</h1>
-        <span class="header-sub" id="headerSub">描述你的需求，智能体将确认需求并生成、审核、测试代码</span>
+        <span class="header-sub" id="headerSub">可以直接和智能体对话提问，也可以描述代码需求：系统会自动识别聊天、生成与审核</span>
       </header>
 
       <section class="messages" id="messages">
         <!-- 空状态欢迎（纯文字，无 logo） -->
         <div class="welcome" id="welcome">
           <h2>多智能体多语言代码生成与辅助审查</h2>
-          <p>输入需求，自动识别语言与项目形态，生成单文件或多文件项目并完成审核与检查</p>
+          <p>直接和智能体聊天，或描述代码需求，系统会自动识别并完成生成、审核与检查</p>
           <div class="suggestions" id="suggestions">
+            <button class="sug-card">你好，你能做什么？</button>
             <button class="sug-card">写一个函数，对字符串列表去重并按字典序排序</button>
             <button class="sug-card">用 HTML 做一个购物网页，包含商品列表、搜索和购物车</button>
-            <button class="sug-card">用 Java 做一个控制台学生管理系统项目</button>
           </div>
         </div>
       </section>
@@ -92,7 +158,53 @@
     </main>
   </div>
 
-  <script src="/static/app.js?v=19"></script>
+  <!-- ============ 账户设置弹窗 ============ -->
+  <div class="modal-overlay" id="profileModal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="profileTitle">
+      <div class="modal-head">
+        <h2 id="profileTitle">账户设置</h2>
+        <button type="button" class="modal-close" id="closeProfileBtn">关闭</button>
+      </div>
+      <section class="profile-section">
+        <h3>个人资料</h3>
+        <label class="auth-field">
+          <span>用户名（不可修改）</span>
+          <input id="profileUsername" type="text" disabled />
+        </label>
+        <label class="auth-field">
+          <span>显示名称</span>
+          <input id="profileDisplayName" type="text" maxlength="32" placeholder="最多 32 个字" />
+        </label>
+        <label class="auth-field">
+          <span>邮箱</span>
+          <input id="profileEmail" type="email" maxlength="120" placeholder="可选" />
+        </label>
+        <p class="form-msg" id="profileMsg"></p>
+        <button type="button" class="auth-submit small" id="saveProfileBtn">保存资料</button>
+      </section>
+      <section class="profile-section">
+        <h3>修改密码</h3>
+        <label class="auth-field">
+          <span>当前密码</span>
+          <input id="oldPassword" type="password" maxlength="72" autocomplete="current-password" />
+        </label>
+        <label class="auth-field">
+          <span>新密码</span>
+          <input id="newPassword" type="password" maxlength="72"
+            autocomplete="new-password" placeholder="至少 6 位" />
+        </label>
+        <label class="auth-field">
+          <span>确认新密码</span>
+          <input id="confirmNewPassword" type="password" maxlength="72"
+            autocomplete="new-password" placeholder="再次输入新密码" />
+        </label>
+        <p class="form-msg" id="passwordMsg"></p>
+        <button type="button" class="auth-submit small" id="changePasswordBtn">修改密码</button>
+      </section>
+      <p class="modal-tip">密码只以加密哈希形式保存，系统不会展示你的原始密码。</p>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=22"></script>
 </body>
 </html>
-
