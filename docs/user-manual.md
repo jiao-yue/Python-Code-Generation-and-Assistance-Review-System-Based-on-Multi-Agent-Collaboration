@@ -21,7 +21,7 @@
 
 1. Python 3.13；
 2. MySQL 8.x，并确保 MySQL 服务已启动；
-3. 一个可用的大模型服务：DeepSeek、火山方舟或本机 Ollama。暂时没有模型服务时可使用离线 Mock 演示。
+3. 一个可用的大模型服务：DeepSeek、火山方舟或本机 Ollama。未配置可用的云端 API Key 时，系统会自动回退到本机 Ollama；显式设置 `FORCE_MOCK=1` 时使用离线 Mock 演示。
 
 按生成语言准备可选工具：
 
@@ -66,6 +66,15 @@ DB_NAME=graduation project
 
 系统启动时会自动创建数据库及所需数据表，无需手动执行建表 SQL。数据库账号需要具备创建数据库、创建表和增删改查权限。
 
+登录鉴权相关配置（可选，生产环境建议设置）：
+
+```env
+JWT_SECRET_KEY=一个足够长的随机密钥
+JWT_EXPIRE_MINUTES=10080
+```
+
+用户资料保存在 `users` 表，会话通过 `chat_conversations.user_id` 归属到具体用户；启动时若旧表缺少 `user_id` 会自动补齐。
+
 ### 2.4 选择模型
 
 #### 方案 A：使用 DeepSeek
@@ -76,7 +85,8 @@ DEEPSEEK_BASE_URL=https://api.deepseek.com
 LLM_MODEL=deepseek-chat
 ```
 
-未显式设置 `LLM_PROVIDER` 时，默认使用 DeepSeek。
+未显式设置 `LLM_PROVIDER` 时，默认优先使用 DeepSeek；但如果 `DEEPSEEK_API_KEY` 为空，系统会自动回退到本机 Ollama。
+同理，`LLM_PROVIDER=doubao` 但 `DOUBAO_API_KEY` 为空时也会自动回退到本机 Ollama，而不是报错或退回 Mock。
 
 #### 方案 B：使用本机 Ollama
 
@@ -99,6 +109,8 @@ REVIEW_PARALLEL=0
 
 `OLLAMA_MODEL` 必须与 `ollama list` 中的名称完全一致，地址不要添加 `/v1`。本机 Ollama 不需要 API Key。`REVIEW_PARALLEL=0` 可减少本地多路审查同时排队造成的等待；云端模型可保持默认并行审查。
 
+> 自动回退说明：没有配置可用的 DeepSeek/火山方舟 Key（包括 Key 为空或只有空格）时，不需要改 `LLM_PROVIDER`，系统会自动使用上面的 Ollama 配置；`/api/health` 会返回 `provider=ollama`、`mode=local`、`fallback_to_ollama=true`。如果本机 Ollama 未启动，请先执行 `ollama serve` 或打开 Ollama 桌面端。
+
 #### 方案 C：离线 Mock 演示
 
 ```env
@@ -112,7 +124,7 @@ Mock 不访问真实模型，适合演示流程和排查环境问题，但生成
 ### 2.5 启动并检查
 
 ```powershell
-python -m uvicorn api.server:app --host 127.0.0.1 --port 8000
+python main.py --host 127.0.0.1 --port 8000
 ```
 
 看到服务启动信息后，用浏览器打开：
@@ -132,14 +144,27 @@ http://127.0.0.1:8000/api/health
 | 字段 | 正常含义 |
 | --- | --- |
 | `status=ok` | 后端服务正常 |
-| `provider` | 当前模型提供方，如 `deepseek`、`ollama` |
+| `provider` | 当前实际生效的模型提供方，如 `deepseek`、`doubao`、`ollama` |
+| `configured_provider` | `.env` 中原先配置的 provider（如 `deepseek`） |
+| `fallback_to_ollama=true` | 原配置没有可用云端 Key，已自动回退本地 Ollama |
 | `mode=api` | 正在调用云端模型 |
 | `mode=local` | 正在调用本地模型 |
-| `mode=mock` | 正在使用离线兜底 |
+| `mode=mock` | 正在使用显式离线兜底（`FORCE_MOCK=1` 或 `LLM_PROVIDER=mock`） |
 | `memory=mysql` | 会话使用 MySQL 持久化 |
 | `rag.chunks` | 当前知识库片段数量，内置基线为 41，导入资料后可能增加 |
 
 左下角状态栏也会显示当前模型与连接状态。
+
+### 2.6 注册、登录与账户管理
+
+首次打开 `http://127.0.0.1:8000/` 会看到登录页：
+
+1. **注册**：点击“注册”标签，填写用户名（3～32 位中文、字母、数字、下划线、点或短横线）、密码（至少 6 位），显示名称与邮箱可选；点击“注册并登录”后自动进入主界面；
+2. **登录**：输入用户名和密码，点击“登录”或直接按 Enter；密码可点右侧“显示”查看输入内容；登录成功后浏览器会记住登录态，刷新页面无需重复登录；
+3. **账户设置**：点击侧边栏底部的“设置”，可修改显示名称、邮箱，或输入当前密码与新密码完成改密；
+4. **退出登录**：点击侧边栏底部“退出”，会清除本地 Token 并返回登录页；当前对话仍在生成时会先确认；
+5. **数据隔离**：每个账号只能看到自己的历史会话、上传后的对话操作结果与导出内容；Token 过期或被修改时会自动返回登录页并提示重新登录；
+6. **Swagger 调试**：访问 `/docs` 后，先调用 `/api/auth/register` 或 `/api/auth/login` 获取 `access_token`，点击右上角“Authorize”粘贴 Token，即可调试需要登录的接口。未登录访问受保护接口会返回 `401`。
 
 ## 三、代码生成的使用方法
 
@@ -270,13 +295,13 @@ Java/C 项目使用结果给出的 `javac`、`java` 或 `gcc` 命令，并确保
 
 ## 六、历史会话管理
 
-- **新建对话**：点击“新建对话”，空会话也会立即保存；
+- **新建对话**：点击“新建对话”，空会话也会立即保存到当前登录用户名下；
 - **继续历史对话**：点击左侧历史项，系统读取该会话的消息与结果；
 - **重命名**：将鼠标移到历史项上，点击重命名按钮，输入新标题后按 Enter；Esc 取消，输入框失焦也会保存；
 - **删除**：点击历史项的删除按钮并确认。删除会同步删除 MySQL 中该会话及其消息，操作前请确认不再需要；
 - **模式隔离**：代码生成与只审核使用不同会话，切换模式时会新建会话，不会把两种任务混入同一结果。
 
-刷新或重新打开浏览器不会清空已保存会话。
+刷新或重新打开浏览器不会清空已保存会话；更换账号登录后只会显示新账号自己的历史会话。
 
 ## 七、导出结果
 
@@ -305,17 +330,17 @@ GET /api/conversations/{conversation_id}/export?format=zip&scope=all
 
 ### 8.2 健康检查显示 `mode=mock`
 
-这表示当前没有使用真实模型。检查：
+`mode=mock` 只表示正在使用离线兜底。检查：
 
-- 是否误设了 `FORCE_MOCK=1`；
-- DeepSeek/火山方舟密钥是否填写；
-- `LLM_PROVIDER` 是否符合预期；
+- 是否设置了 `FORCE_MOCK=1` 或 `LLM_PROVIDER=mock`；
+- 若想使用云端模型，检查 DeepSeek/火山方舟密钥是否填写且非空；
+- 未配置云端 Key 时会自动回退到本地 Ollama，此时健康检查应显示 `mode=local`、`fallback_to_ollama=true`；若仍显示 `mode=mock`，请检查是否设置了上述显式 Mock 开关；
 - 修改 `.env` 后是否重启服务。
 
 ### 8.3 Ollama 调用失败或响应很慢
 
 1. 执行 `ollama list`，确认模型已下载且名称与 `.env` 一致；
-2. 确认 `http://127.0.0.1:11434` 对应的本机 Ollama 服务可用；
+2. 确认 `http://127.0.0.1:11434` 对应的本机 Ollama 服务可用（未配置云端 Key 自动回退失败时同样按此排查）；
 3. 保持 `OLLAMA_BASE_URL` 为服务根地址，不带 `/v1`；
 4. 本地单卡建议设置 `REVIEW_PARALLEL=0`；
 5. 输出为空或截断时检查 `OLLAMA_MAX_TOKENS=8192`、`OLLAMA_NUM_CTX=16384` 和超时配置；
@@ -351,11 +376,11 @@ GET /api/conversations/{conversation_id}/export?format=zip&scope=all
 ```powershell
 python -m pytest -q
 python -m ruff check .
-python -m compileall -q api config graph models prompts services scripts evaluation
+python -m compileall -q main.py api config graph models prompts services scripts evaluation tests
 node --check web/app.js
 ```
 
-当前全量单元测试为 89 项。测试结束会清理 `test_` 前缀的测试数据；也可手动执行：
+当前全量单元测试为 135 项。测试结束会清理 `test_` 前缀的测试数据（含测试用户）；也可手动执行：
 
 ```powershell
 python -m scripts.cleanup_test_data
@@ -368,9 +393,10 @@ python -m scripts.cleanup_test_data
 首次使用建议按以下顺序操作：
 
 1. 用离线 Mock 或一个简单 Python 函数确认安装和页面流程；
-2. 检查 `/api/health`，确认实际使用的模型与 MySQL；
-3. 使用明确的小需求完成第一次真实生成；
-4. 查看审核、测试和运行命令，并在生成目录中实际运行；
-5. 再尝试多文件网页、Java/C 项目或附件需求；
-6. 对重要结果及时导出 ZIP；
-7. 复杂任务优先拆分，小模型优先验证简单场景，不把 `BEST_EFFORT` 结果直接当作可交付成品。
+2. 注册并登录自己的账号，确认侧边栏显示用户名、可打开账户设置；
+3. 检查 `/api/health`，确认实际使用的模型与 MySQL；
+4. 使用明确的小需求完成第一次真实生成；
+5. 查看审核、测试和运行命令，并在生成目录中实际运行；
+6. 再尝试多文件网页、Java/C 项目或附件需求；
+7. 对重要结果及时导出 ZIP；
+8. 复杂任务优先拆分，小模型优先验证简单场景，不把 `BEST_EFFORT` 结果直接当作可交付成品。
