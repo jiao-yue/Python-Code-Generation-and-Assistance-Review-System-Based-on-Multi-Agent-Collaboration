@@ -456,7 +456,7 @@ pre.code {
 .kb-head { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
 .kb-src { font-size: 12px; font-weight: 600; color: var(--text); }
 .kb-score { font-size: 11px; color: var(--text-2); flex-shrink: 0; }
-.kb-text { font-size: 12px; color: var(--text-2); }
+.kb-text { font-size: 12px; line-height: 1.6; color: var(--text-2); }
 
 /* 滚动条 */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
