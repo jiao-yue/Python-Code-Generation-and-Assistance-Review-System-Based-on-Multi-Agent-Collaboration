@@ -216,7 +216,7 @@ def _sse_events(text: str) -> list[dict]:
 
 
 def test_chat_auto_endpoint_sse(offline, monkeypatch: pytest.MonkeyPatch, client) -> None:
-    """/api/chat/auto 应返回 SSE，聊天输入以 chat 意图的 result 事件结束。"""
+    ""/api/chat/auto 应返回 SSE，聊天输入以 chat 意图的 result 事件结束。"""
     monkeypatch.setattr(settings, "TEST_MODE", True)
     response = client.post(
         "/api/chat/auto",
@@ -319,7 +319,7 @@ def test_review_input_extracts_code_from_fenced_block(offline) -> None:
 def test_chat_auto_scope_review_endpoint(
     offline, monkeypatch: pytest.MonkeyPatch, client
 ) -> None:
-    """/api/chat/auto 的 review scope 同时支持聊天与带测试代码的审核。"""
+    ""/api/chat/auto 的 review scope 同时支持聊天与带测试代码的审核。"""
     monkeypatch.setattr(settings, "TEST_MODE", True)
 
     chat_response = client.post(
@@ -365,7 +365,7 @@ def test_chat_auto_scope_review_endpoint(
 def test_chat_auto_scope_generate_chat(
     offline, monkeypatch: pytest.MonkeyPatch, client
 ) -> None:
-    """/api/chat/auto 的 generate scope 对普通聊天直接回复。"""
+    ""/api/chat/auto 的 generate scope 对普通聊天直接回复。"""
     monkeypatch.setattr(settings, "TEST_MODE", True)
     response = client.post(
         "/api/chat/auto",
@@ -413,16 +413,20 @@ def test_result_summary_for_chat_includes_review_items() -> None:
 
 
 def test_frontend_has_two_merged_modes() -> None:
-    """前端只保留代码生成与只审核两个入口，并统一走 /api/chat/auto。"""
+    """前端只保留代码生成与只审核两个入口，并统一经 api.js 走 /api/chat/auto。"""
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
+    api_js = (root / "web" / "api.js").read_text(encoding="utf-8")
     assert 'data-mode="generate"' in html
     assert 'data-mode="review"' in html
     assert 'data-mode="chat"' not in html
     assert html.count('class="mode-btn') == 2
-    assert 'const url = "/api/chat/auto"' in js
+    assert "/static/api.js" in html
+    assert '"/api/chat/auto"' in api_js
+    assert "ApiClient.chat.auto" in js
     assert 'scope: "review"' in js
     assert 'scope: "generate"' in js
+    assert "fetch(" not in js
