@@ -22,8 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from api.auth import router as auth_router
-from api.routes import router
+from api.routers import api_router
 from config import settings
 
 __all__ = ["app", "create_app", "main"]
@@ -33,7 +32,7 @@ def create_app() -> FastAPI:
     """创建 FastAPI 应用实例：CORS、路由注册、静态资源与首页托管。"""
     application = FastAPI(
         title="多智能体 Python 代码生成与审查系统 API",
-        version="2.1.0",
+        version="2.2.0",
     )
 
     # 跨域（CORS）：默认放行任意来源，前端可独立部署 / 本地调试；可通过 .env 的
@@ -51,8 +50,8 @@ def create_app() -> FastAPI:
         max_age=settings.CORS_MAX_AGE,
     )
 
-    application.include_router(auth_router)
-    application.include_router(router)
+    # 模块化路由统一挂载在 /api 下：system / auth / conversations / uploads / chat
+    application.include_router(api_router)
 
     web_dir = settings.WEB_DIR
     if web_dir.exists():
