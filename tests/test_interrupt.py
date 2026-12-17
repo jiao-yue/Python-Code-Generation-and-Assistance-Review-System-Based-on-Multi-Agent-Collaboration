@@ -7,7 +7,7 @@ from graph.chat_graph import (
     stream_chat_pipeline,
 )
 from models.chat_schemas import CodeReviewReport, ConfirmedRequirement
-from services.chat_llm import ChatLLMService
+from services.chat.chat_llm import ChatLLMService
 
 QUESTION = "输入是数字列表还是单个数字？"
 

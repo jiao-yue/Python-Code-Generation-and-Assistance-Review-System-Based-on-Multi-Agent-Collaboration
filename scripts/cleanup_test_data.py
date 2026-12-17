@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 
-from services.test_data_cleanup import cleanup_test_data
+from services.maintenance.test_data_cleanup import cleanup_test_data
 
 
 def main() -> int:

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from services.rag_eval import load_cases, run_evaluation
+from services.rag.rag_eval import load_cases, run_evaluation
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES_PATH = ROOT / "scripts" / "rag_eval_cases.json"
