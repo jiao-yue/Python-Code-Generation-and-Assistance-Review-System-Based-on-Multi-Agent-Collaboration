@@ -22,7 +22,7 @@ TEST_USER = {
 @pytest.fixture
 def client():
     """已登录测试用户的 TestClient（跳过真实用户表查询，业务接口照常执行）。"""
-    from api.auth import get_current_user
+    from api.deps import get_current_user
     from main import app
 
     app.dependency_overrides[get_current_user] = lambda: dict(TEST_USER)

@@ -107,7 +107,7 @@ def test_health_reports_ollama_fallback_mode(monkeypatch) -> None:
     """/api/health 在云端 Key 缺失时应报告 provider=ollama、mode=local。"""
     from types import SimpleNamespace
 
-    from api import routes
+    from api.routers import system as routes
 
     monkeypatch.setattr(settings, "LLM_PROVIDER", "deepseek")
     monkeypatch.setattr(settings, "DEEPSEEK_API_KEY", "")

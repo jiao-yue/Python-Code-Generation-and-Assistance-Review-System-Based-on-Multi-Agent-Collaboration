@@ -289,7 +289,7 @@ def test_multipart_upload_refreshes_rag_once_for_duplicates(
     upload_store, monkeypatch, client
 ) -> None:
     """multipart 接口可用；重复知识文件不会触发第二次索引刷新。"""
-    from api import routes
+    from api.routers import uploads as routes
 
     class FakeRag:
         def __init__(self) -> None:
@@ -329,7 +329,7 @@ def test_failed_index_refresh_can_retry_with_duplicate_file(
     upload_store, monkeypatch, client
 ) -> None:
     """首次刷新失败后，重传 MD5 重复文件仍会重试，而不是被去重逻辑挡住。"""
-    from api import routes
+    from api.routers import uploads as routes
 
     class FlakyRag:
         def __init__(self) -> None:
@@ -369,7 +369,7 @@ def test_multipart_reports_file_error_without_rolling_back_success(
     upload_store, monkeypatch, client
 ) -> None:
     """不支持旧 .doc 时给出明确错误，同批合法文件仍可成功。"""
-    from api import routes
+    from api.routers import uploads as routes
 
     monkeypatch.setattr(routes, "upload_service", upload_store)
     response = client.post(
