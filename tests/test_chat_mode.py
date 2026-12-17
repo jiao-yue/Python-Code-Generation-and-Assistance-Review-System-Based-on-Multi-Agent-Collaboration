@@ -216,7 +216,7 @@ def _sse_events(text: str) -> list[dict]:
 
 
 def test_chat_auto_endpoint_sse(offline, monkeypatch: pytest.MonkeyPatch, client) -> None:
-    ""/api/chat/auto 应返回 SSE，聊天输入以 chat 意图的 result 事件结束。"""
+    """/api/chat/auto 应返回 SSE，聊天输入以 chat 意图的 result 事件结束。"""
     monkeypatch.setattr(settings, "TEST_MODE", True)
     response = client.post(
         "/api/chat/auto",
@@ -240,7 +240,7 @@ def test_chat_auto_endpoint_sse(offline, monkeypatch: pytest.MonkeyPatch, client
 
 
 def test_chat_auto_endpoint_rejects_empty(offline, client) -> None:
-    ""/api/chat/auto 对空输入应返回 400。"""
+    """/api/chat/auto 对空输入应返回 400。"""
     response = client.post("/api/chat/auto", json={"requirement": "   "})
     assert response.status_code == 400
 
@@ -319,7 +319,7 @@ def test_review_input_extracts_code_from_fenced_block(offline) -> None:
 def test_chat_auto_scope_review_endpoint(
     offline, monkeypatch: pytest.MonkeyPatch, client
 ) -> None:
-    ""/api/chat/auto 的 review scope 同时支持聊天与带测试代码的审核。"""
+    """/api/chat/auto 的 review scope 同时支持聊天与带测试代码的审核。"""
     monkeypatch.setattr(settings, "TEST_MODE", True)
 
     chat_response = client.post(
@@ -365,7 +365,7 @@ def test_chat_auto_scope_review_endpoint(
 def test_chat_auto_scope_generate_chat(
     offline, monkeypatch: pytest.MonkeyPatch, client
 ) -> None:
-    ""/api/chat/auto 的 generate scope 对普通聊天直接回复。"""
+    """/api/chat/auto 的 generate scope 对普通聊天直接回复。"""
     monkeypatch.setattr(settings, "TEST_MODE", True)
     response = client.post(
         "/api/chat/auto",
