@@ -24,9 +24,9 @@ from evaluation.schema import EvaluationRun, EvaluationTask
 from graph.chat_graph import _pytest_review_item, run_chat_pipeline
 from models.chat_schemas import CodeReviewItem
 from models.common import PytestResult
-from services.chat_llm import ChatLLMService
-from services.chat_workspace import ChatWorkspace
-from services.test_runner import TestRunner
+from services.chat.chat_llm import ChatLLMService
+from services.runtime.chat_workspace import ChatWorkspace
+from services.runtime.test_runner import TestRunner
 
 GROUPS = ("G1", "G2", "G3", "G4", "G5")
 GROUP_LABELS = {

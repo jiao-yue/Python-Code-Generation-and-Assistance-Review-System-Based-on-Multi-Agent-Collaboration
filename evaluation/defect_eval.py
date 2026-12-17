@@ -25,8 +25,8 @@ from evaluation.build_defect_cases import OUTPUT
 from evaluation.metrics import wilson_interval
 from evaluation.schema import DefectCase, DefectMetrics
 from graph.chat_graph import _dedupe_review_items
-from services.chat_llm import ChatLLMService
-from services.chat_workspace import ChatWorkspace
+from services.chat.chat_llm import ChatLLMService
+from services.runtime.chat_workspace import ChatWorkspace
 
 MODES = ("rules", "llm", "combined")
 # single：单次 review_code；views：三视角并行；arbitration：三视角 + 第四路仲裁

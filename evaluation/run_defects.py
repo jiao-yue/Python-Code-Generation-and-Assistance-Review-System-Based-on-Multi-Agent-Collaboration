@@ -23,7 +23,7 @@ from evaluation.defect_eval import (
     write_metrics_csv,
     write_metrics_json,
 )
-from services.chat_llm import ChatLLMService
+from services.chat.chat_llm import ChatLLMService
 
 
 def main() -> None:
