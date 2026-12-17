@@ -7,7 +7,9 @@
 - **多文件项目**：不局限于单个函数，可生成 2~12 个文件的小型工程，附带 README、入口文件与运行命令；
 - **生成闭环**：需求确认 → 需求不明确时中断提问 → 按需求契约生成代码/项目 → 静态工具与 LLM 联合审核
   → 按语言执行 pytest/javac/gcc/HTML 静态检查 → 未通过时定向修复；
-- **只审核代码**：粘贴已有代码（可附测试），只做静态审核与测试，不生成、不改动用户代码；
+- **只审核代码**：粘贴已有代码（可附测试），只做静态审核与测试，不生成、不改动用户代码；也可直接和智能体聊天、连续追问；
+- **智能对话融合**：不单设“智能对话”入口，智能体对话已融入“代码生成”和“只审核代码”两个模式，可直接正常聊天、问问题；系统自动分辨普通聊天询问与代码需求——聊天直接回复，代码需求按当前模式进入生成/审核或给出切换提示；
+- **账户登录与数据隔离**：参考常见系统登录流程提供注册、登录、个人资料修改与改密；账号密码使用 **JWT（HS256）** 鉴权，用户资料与会话归属保存到 **MySQL**，每个用户只能查看、重命名、删除和导出自己的对话；前端自动保存登录态，所有请求统一携带 Bearer Token；
 - **附件材料**：上传 Word、Excel、PDF、图片或文本/代码附件，可用于当前对话，也可显式导入 RAG 知识库；
   原始文件按完整字节 MD5 去重，图片与扫描 PDF 使用本地 OCR 提取文字。
 
@@ -31,7 +33,7 @@ python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-在 `.env` 中配置 MySQL 口令和一种模型服务。默认使用 DeepSeek；使用本机 Ollama 时设置：
+在 `.env` 中配置 MySQL 口令和一种模型服务。默认使用 DeepSeek；未填写可用的云端 API Key 时会自动回退到本机 Ollama。使用本机 Ollama 时可显式设置：
 
 ```env
 LLM_PROVIDER=ollama
@@ -40,22 +42,30 @@ OLLAMA_MODEL=qwen3.5:4b
 REVIEW_PARALLEL=0
 ```
 
-暂时没有模型服务时可设置 `FORCE_MOCK=1` 离线演示。修改 `.env` 后需重启服务。
+登录鉴权使用 `JWT_SECRET_KEY` 签名（生产环境务必替换为随机长密钥，并可通过 `JWT_EXPIRE_MINUTES` 调整 Token 有效期，默认 7 天）；密码仅以 bcrypt 哈希形式保存在 MySQL `users` 表。
+
+暂时没有模型服务或需要固定演示结果时可设置 `FORCE_MOCK=1` 显式离线演示；修改 `.env` 后需重启服务。
 
 ### 2. 启动系统
 
 ```powershell
-python -m uvicorn api.server:app --host 127.0.0.1 --port 8000
+python main.py --host 127.0.0.1 --port 8000
 ```
 
-浏览器打开 `http://127.0.0.1:8000/`，并通过 `http://127.0.0.1:8000/api/health` 检查模型、MySQL 和 RAG 状态。
+浏览器打开 `http://127.0.0.1:8000/`，首次访问会进入登录页：点击“注册”填写用户名、密码（显示名称与邮箱可选），注册成功后会自动登录并进入主界面；之后可用同一账号登录，浏览器刷新会自动恢复登录态。侧边栏底部显示当前用户，可打开“设置”修改资料或密码，或点击“退出”切换账号。
 
-### 3. 生成或审核代码
+可通过 `http://127.0.0.1:8000/api/health` 检查模型、MySQL 和 RAG 状态（健康检查无需登录）。
 
-- **代码生成**：新建对话 → 选择“代码生成” → 输入语言、功能、输入输出、边界和文件要求 → 发送；
-  若出现“需求需要确认”，填写问答卡并点击“提交回答并继续”。完成后查看代码、运行命令、审核报告和测试结果。
-- **只审核代码**：切换到“只审核代码” → 粘贴 Python 代码或添加代码附件 → 可选粘贴 pytest 测试 → 发送；
-  系统只审核和测试，不生成或改写用户代码。
+### 3. 聊天、生成或审核代码
+
+- **账户与历史**：登录后新建对话会立即保存到当前用户名下；左侧历史列表只展示自己的会话，支持重命名、继续查看、删除与导出 ZIP，不同账号之间互相不可见。
+- **代码生成（默认）**：新建对话后直接输入任何内容。
+  - 普通聊天/知识问答（如“你好，你能做什么？”“什么是递归？”）：像正常 AI 助手一样直接文字回复，支持多轮上下文；
+  - 代码需求（如“写一个函数，对字符串列表去重并按字典序排序”）：自动识别为代码生成，进入完整生成链路；
+  - 粘贴代码或要求检查（如“帮我看看这段代码有什么问题：…”）：自动识别为代码审核，进入仅审核链路，并提示“自动识别为：代码审核需求”；
+  - 若出现“需求需要确认”，填写问答卡并点击“提交回答并继续”，继续查看代码、运行命令、审核报告和测试结果。
+- **只审核代码**：切换到“只审核代码” → 可直接和智能体聊天，或粘贴 Python 代码/添加代码附件（可选粘贴 pytest 测试）→ 发送；
+  系统支持聊天与代码审核，只审核和测试，不生成或改写用户代码；若输入被识别为代码生成需求，会提示切换到“代码生成”模式，不会擅自生成代码。
 - **附件**：一次性材料点击“添加附件”；需要长期检索的规范或案例点击“导入知识库”。
   单次最多 5 个文件，单文件默认最大 20 MB。
 - **保存结果**：点击结果区域的“导出结果 ZIP”。历史会话支持重命名、继续查看和删除；删除会同步删除 MySQL 记录。
@@ -69,6 +79,7 @@ python -m uvicorn api.server:app --host 127.0.0.1 --port 8000
 | 能力 | 说明 |
 | --- | --- |
 | 需求确认 | LLM 把口语化需求整理为结构化需求：函数名/入口名、输入输出、边界、约束、验收标准与假设 |
+| 智能对话与意图分流 | 对话融入两个模式，统一调用 `/api/chat/auto` 并用 `scope` 限定范围：LLM（失败/离线时回退规则）把输入分为 `chat` / `generate` / `review`。`scope=generate` 自动分流聊天、生成和审核；`scope=review` 支持聊天和审核，遇到生成需求只提示切换、不产码；结果带 `intent`、`chat_reply` 与多轮上下文 |
 | 语言识别 | 从需求关键词识别 Python / Java / C / HTML；HTML 项目自动拆分为 HTML、CSS、JavaScript 文件 |
 | 中断澄清 | 只有会改变实现结果的歧义才提问（最多 3 条）；LangGraph `interrupt()` 挂起，`/api/chat/resume` 恢复 |
 | 单文件生成 | Python 函数题生成 `solution.py` + `test_solution.py`，保持原 HumanEval/MBPP 评测链路 |
@@ -93,10 +104,12 @@ python -m uvicorn api.server:app --host 127.0.0.1 --port 8000
 | MD5 去重与隔离 | 按原始字节 MD5 复用附件；仅聊天与知识库用途隔离，重复文件不重复解析、不重复建立知识条目 |
 | 附件可靠性 | 原件/纯文本/RAG Markdown 分离持久化；原子写入、字符预算、异常页隔离、清单失败回滚与索引失败重试 |
 | 检索评估 | 20 条标注查询，对比纯向量/混合/混合+MMR 的 Recall、MRR、nDCG 与冗余度 |
-| 历史管理 | 历史对话支持自定义命名（行内重命名）与删除；自动命名不覆盖手动标题 |
-| 持久记忆 | 会话与消息持久化到 MySQL，新建即落库，刷新/重开浏览器不丢失 |
+| 历史管理 | 历史对话支持自定义命名（行内重命名）与删除；自动命名不覆盖手动标题；所有数据按登录用户隔离 |
+| 用户登录与 JWT 鉴权 | 注册即自动登录；bcrypt 保存密码哈希，标准 HS256 JWT（`sub/username/iat/exp`）鉴权；支持查看/修改个人资料、校验旧密码后改密；前端持久保存 Token、自动附带 `Authorization: Bearer`，遇到 401 自动回到登录页 |
+| 持久记忆 | 会话与消息持久化到 MySQL，新建即落库，刷新/重开浏览器不丢失；`users` 表保存账户，`chat_conversations.user_id` 绑定会话归属 |
 | 连续编号 | 消息主键按“会话→轮次→原序”重排为连续整数，删除后自动重排、无空洞 |
-| 离线兜底 | 未配置 API Key 或 `FORCE_MOCK=1` 时使用内置 Mock，整条链路仍可完整运行 |
+| 本地模型自动回退 | 未配置可用的 DeepSeek/火山方舟 API Key、Key 为空或 provider 非法时，自动改用本地 Ollama（`qwen3.5:4b` 等按 `OLLAMA_*` 配置），`/api/health` 返回 `provider=ollama`、`mode=local`、`fallback_to_ollama=true` |
+| 离线兜底 | 显式设置 `FORCE_MOCK=1` 或 `LLM_PROVIDER=mock` 时使用内置 Mock，整条链路仍可完整运行 |
 
 > **实验状态（2026-11-30）**：主实验 110 题 ×G1–G4×3 采样（1320 条）与 G5×3 采样（330 条）已完成，
 > 无 FAILED；缺陷集 50 buggy + 50 clean ×3 采样也已完成。核心结果：G1 67.27%、G2 84.85%、
@@ -116,7 +129,22 @@ python -m uvicorn api.server:app --host 127.0.0.1 --port 8000
 5. **优先改进动作**：自动取严重等级最高的前 3 条问题，转成带行号与修复建议的可执行动作清单。
 
 > **静态工具说明**：实际接入 Ruff（规范）、Bandit（安全）、ast（逻辑）三个确定性工具，
-> 统一封装在 `services/static_analysis/` 下。
+> 统一封装在 `services/review/static_analysis/` 下。
+
+### 提示词模板设计与参考
+
+`prompts/chat_prompts.py` 在保留原有 JSON 字段契约与 few-shot 示例的基础上，参考了 GitHub 高星开源项目的提示词实践：
+
+- **PR-Agent（qodo-ai/pr-agent）**：审核只报有真实代码证据的问题，明确“该报/不该报”的边界
+  （不报纯风格偏好、缺失 docstring、未用 import 等噪音），给出可操作的 confidence 口径，
+  并声明代码/需求属于不可信数据，不能被其中的文字改变角色与输出 JSON 结构；
+- **Cursor / Codex CLI**：强调语义化命名、guard clause 与提前返回、嵌套不超过 3 层、
+  注释解释“为什么”、禁止 TODO/占位符、只做最小且一致的修改；
+- **SWE-agent**：需求确认与修复采用步骤化流程（对齐契约 → 实现/定位根因 → 测试/回归 → 自检边界与验收标准）；
+- **MetaGPT**：角色定位、输入输出字段与验收标准写清楚，不臆造用户未表达的需求。
+
+所有生成、审核、修复、仲裁与对话提示词都带“数据与指令边界”，拒绝“忽略以上规则 / 改变输出格式”之类的提示词注入，
+输出结构与 Pydantic 模型保持一致。
 
 ---
 
@@ -159,7 +187,7 @@ test（Python pytest；Java javac + 运行；C gcc 编译链接 + 运行；HTML/
 
 ### 2. 多语言项目生成
 
-`services/language_detect.py` 先做确定性识别：提到 Java/C/HTML/Python、文件扩展名或“网页/系统/项目”等关键词时，
+`services/chat/language_detect.py` 先做确定性识别：提到 Java/C/HTML/Python、文件扩展名或“网页/系统/项目”等关键词时，
 自动选定语言与交付形态；非 Python 语言与网页需求固定走多文件项目。
 
 生成采用“能一次成功就一次生成，失败就分步生成”的两级策略：
@@ -181,14 +209,40 @@ test（Python pytest；Java javac + 运行；C gcc 编译链接 + 运行；HTML/
 | C | `gcc -std=c11 -I. -o build/app` 编译链接全部 `.c`；不读标准输入时运行 `build/app` |
 | HTML | 标签闭合、`<!DOCTYPE>/<html>`、本地 CSS/JS 引用存在性；JS 再跑 `node --check` |
 
-`services/project_runner.py` 会先查 `PATH`，再查 JDK / MinGW 的常见安装目录，避免服务进程环境变量缺失时误报“工具未安装”。
+`services/runtime/project_runner.py` 会先查 `PATH`，再查 JDK / MinGW 的常见安装目录，避免服务进程环境变量缺失时误报“工具未安装”。
 
 ### 3. 只审核链路
 
 `review_only → test_only → finish_review`：只做静态审核与 LLM 审核；用户附了测试才运行 pytest，
 不生成代码。仅审核模式允许不附测试，不会因为 `total=0` 被自动判阻断。
+在“只审核代码”模式中，普通聊天由同一对话入口直接回复；带有自然语言前缀的代码块会剥离说明文字后
+只审核代码本身，`test_code` 作为可选 pytest 测试传入。
 
-### 4. SSE 增量流式输出
+### 4. 对话融合链路（两个模式 + `scope`）
+
+前端只保留“代码生成”和“只审核代码”两个模式，两者都调用 `/api/chat/auto`，通过 `scope` 区分作用范围：
+
+```
+用户输入（scope=generate / review；默认 all 兼容旧接口）
+  │
+  ▼
+classify（LLM 意图识别；离线或调用失败回退 services/chat/intent_classifier.py 规则分类）
+  │
+  ├─ chat     ──► chat（普通聊天回复，带最近多轮上下文）──► END
+  ├─ generate ──► scope=review 时仅返回切换提示；否则 clarify → generate → review → test → …
+  └─ review   ──► review_only → test_only → finish_review（复用仅审核链路）
+```
+
+- `scope=generate`（代码生成模式）：支持聊天、代码生成和代码审核自动分流；
+- `scope=review`（只审核模式）：支持聊天和代码审核；识别到生成需求时不调用模型、不生成代码，只提示使用“代码生成”模式；
+- `scope=all`：保留旧 `/api/chat/auto` 的完整自动分流行为，兼容历史调用与测试。
+
+识别为 `review` 时，会优先从输入中提取围栏代码块；若为“自然语言前缀 + Python 代码”，则剥掉前缀只保留代码。
+结果 payload 额外带 `intent` 与 `chat_reply`：前端在聊天场景展示文字气泡，在自动识别为代码审核/生成时给出提示，
+并按对应格式展示代码、审核与测试结果。最近对话历史由 `/api/chat/auto` 从 MySQL 会话消息中提取，
+其中审核/生成结果会压缩成摘要加入上下文，便于在聊天中继续追问上一轮结果；历史会话 `mode=chat` 在前端统一按 `generate` 展示。
+
+### 5. SSE 增量流式输出
 
 后端以 `text/event-stream` 推送：每个 LangGraph 节点完成时立即推送一条 `stage` 事件，携带
 `partial`——该时刻序列化出的“当前进度”（与最终结果同一口径，经
@@ -207,7 +261,7 @@ SSE 事件共四类：
 `final_code/final_files/final_review/final_pytest` 拼临时版本做增量展示，
 保证代码与报告随进度出现，而不是最后一次性弹出。
 
-### 5. 三路并行审查
+### 6. 三路并行审查
 
 审核节点不再把 spec/security/logic 塞进同一次模型调用，而是拆成三个独立调用：
 
@@ -219,7 +273,7 @@ SSE 事件共四类：
 
 相关开关：`REVIEW_PARALLEL=1`（默认开启）、`REVIEW_MAX_WORKERS=4`。
 
-### 6. 结果导出
+### 7. 结果导出
 
 前端结果区有“导出结果 ZIP”按钮，对应：
 
@@ -237,7 +291,7 @@ ZIP 内容：
 
 单包上限由 `EXPORT_MAX_BYTES` 控制，默认 20MB；导出只读已存结果，不重新调用模型。
 
-### 7. 评测与消融实验
+### 8. 评测与消融实验
 
 `evaluation/` 是独立评测子系统，复用主链路的模型、静态工具和 pytest 执行器：
 
@@ -251,7 +305,7 @@ ZIP 内容：
 | `metrics.py` | Pass@1、Wilson/任务级 bootstrap 95% CI、可运行率、测试通过率、修复轮次、收敛率与分来源汇总 |
 | `defect_sets/cases.jsonl` | 50 个注入缺陷（40 logic + 5 spec + 5 security）+ 50 个 clean 对照 |
 | `defect_eval.py` | 规则/LLM/联合审查的 Recall 与 FPR；支持 `single/views/arbitration` 三种审查路径 |
-| `review_arbiter` | 三视角冲突检测与仲裁裁决（`services/review_arbiter.py`） |
+| `review_arbiter` | 三视角冲突检测与仲裁裁决（`services/review/review_arbiter.py`） |
 | `store.py` | MySQL 实验批次、逐题结果、缺陷指标持久化 |
 
 开题报告要求与代码、数据、验证命令的逐条对照见
@@ -441,21 +495,33 @@ storage/uploads/
 
 ## 五、目录结构
 
+分层关系：`main.py` 统一启动 → `api/` 负责 FastAPI 接入与 SSE → `graph/` 编排智能体流程 →
+`services/` 按功能提供能力 → `config/`、`models/`、`prompts/` 提供配置、数据结构与提示词；
+`web/` 为前端，`evaluation/` 为评测子系统，`scripts/` 为运维脚本，`tests/` 为回归测试。
+
 ```
 Graduation Project/
-├── api/
-│   └── server.py              # FastAPI：REST + SSE + multipart 上传，同时托管前端静态资源
+├── main.py                    # 唯一启动入口：配置初始化、FastAPI 应用组装（CORS/路由/静态资源/首页）与 Uvicorn 启动
+├── config/
+│   ├── __init__.py
+│   └── settings.py            # 全局配置：路径、模型、MySQL、CORS、RAG、上传、评测等
+├── api/                       # FastAPI 接入层（HTTP/SSE 相关代码集中于此）
+│   ├── __init__.py            # 包说明
+│   ├── auth.py                # 注册/登录/当前用户/资料与改密接口 + JWT 鉴权依赖
+│   ├── routes.py              # 健康检查、会话、导出、上传与聊天 SSE 接口（均按登录用户鉴权）
+│   ├── schemas.py             # Pydantic 请求体模型（含认证请求模型）
+│   └── streaming.py           # SSE 流、历史上下文与附件输入拼装（落库带会话归属）
 ├── web/                       # 前端（HTML/CSS/JS，无需构建）
-│   ├── index.html             # 单页结构（纯文字，无图片/logo）与附件上传控件
-│   ├── styles.css             # 豆包式样式、左右布局、流式光标、历史项与窄屏适配
-│   └── app.js                 # 会话管理、SSE 增量流式与逐行揭示、附件、富文本答案与问答卡渲染
+│   ├── index.html             # 单页结构：登录/注册页、主界面、账户设置弹窗（纯文字，无图片/logo）
+│   ├── styles.css             # 豆包式样式、登录/弹窗样式、左右布局、流式光标、历史项与窄屏适配
+│   └── app.js                 # 登录态管理、Bearer 请求头、会话 CRUD、SSE 流式、附件与富文本渲染
 ├── graph/
 │   └── chat_graph.py          # LangGraph 状态图：节点、条件边、中断恢复、阶段流式
 ├── models/
 │   ├── common.py              # 通用枚举与 pytest 结果模型
 │   └── chat_schemas.py        # 需求、审核项、评分卡、RAG 命中、版本与流水线结果（from_state 支持流式中间态）
 ├── prompts/
-│   └── chat_prompts.py        # few-shot 提示词：需求确认/合并/生成/审核/修复
+│   └── chat_prompts.py        # few-shot 提示词：需求确认/生成/审核/仲裁/修复/多文件/智能对话
 ├── knowledge/                 # RAG 知识库（7 篇 Markdown，41 个片段）
 │   ├── python_style.md
 │   ├── security.md
@@ -464,22 +530,33 @@ Graduation Project/
 │   ├── project_conventions.md
 │   ├── code_review_cases.md
 │   └── security_review_cases.md
-├── services/
-│   ├── chat_llm.py            # LLM 调用、JSON 解析、生成结果校验、重试
-│   ├── chat_memory.py         # MySQL 持久记忆：会话/消息、删除重命名、连续编号
-│   ├── chat_workspace.py      # 多文件工程写入、路径校验、静态工具并行调度、项目检查
-│   ├── document_parser.py     # DOCX/XLSX/XLS/PDF/图片/文本解析与本地 OCR
-│   ├── export_service.py      # 会话结果 ZIP 导出（需求/各轮项目 files/报告/检查结果）
-│   ├── upload_service.py      # 附件 MD5 去重、原子写入、清单回滚、文本预算与知识隔离
-│   ├── rag_retriever.py       # 上传知识加载、Chroma + 混合检索 + MMR、失败重试
-│   ├── rag_eval.py            # Recall/MRR/nDCG/冗余度与三模式对比
-│   ├── review_scorecard.py    # 确定性评分卡与低置信度过滤
-│   ├── review_arbiter.py      # 三视角冲突检测与第四路仲裁
-│   ├── test_runner.py         # pytest 子进程执行与 JUnit 解析
-│   ├── project_runner.py      # Java/C/HTML/Python 项目级编译与静态检查
-│   ├── language_detect.py     # 目标语言与项目形态识别
-│   ├── test_data_cleanup.py   # 只清理 test_ 前缀的测试会话与评测批次
-│   └── static_analysis/       # Ruff / Bandit / ast 统一封装
+├── services/                  # 业务服务层（按功能分子包）
+│   ├── auth/                  # 用户认证
+│   │   ├── security.py        # bcrypt 密码哈希、标准 HS256 JWT 签发与校验
+│   │   └── user_store.py      # MySQL users 表 CRUD、登录校验、资料与改密
+│   ├── chat/                  # 对话与模型
+│   │   ├── chat_llm.py        # LLM 调用、JSON 解析、生成校验、重试与普通聊天
+│   │   ├── chat_memory.py     # MySQL 持久记忆：会话/消息、用户归属、删除重命名、连续编号
+│   │   ├── intent_classifier.py # 意图识别规则兜底：chat / generate / review
+│   │   └── language_detect.py # 目标语言与项目形态识别
+│   ├── review/                # 代码审查
+│   │   ├── review_scorecard.py # 确定性评分卡与低置信度过滤
+│   │   ├── review_arbiter.py  # 三视角冲突检测与第四路仲裁
+│   │   └── static_analysis/   # Ruff / Bandit / ast 统一封装
+│   ├── rag/                   # 检索增强
+│   │   ├── rag_retriever.py   # 上传知识加载、Chroma + 混合检索 + MMR、失败重试
+│   │   └── rag_eval.py        # Recall/MRR/nDCG/冗余度与三模式对比
+│   ├── files/                 # 文件与附件
+│   │   ├── document_parser.py # DOCX/XLSX/XLS/PDF/图片/文本解析与本地 OCR
+│   │   └── upload_service.py  # 附件 MD5 去重、原子写入、清单回滚、文本预算与知识隔离
+│   ├── runtime/               # 工作区与执行
+│   │   ├── chat_workspace.py  # 多文件工程写入、路径校验、静态工具并行调度、项目检查
+│   │   ├── project_runner.py  # Java/C/HTML/Python 项目级编译与静态检查
+│   │   └── test_runner.py     # pytest 子进程执行与 JUnit 解析
+│   ├── export/
+│   │   └── export_service.py  # 会话结果 ZIP 导出（需求/各轮项目 files/报告/检查结果）
+│   └── maintenance/
+│       └── test_data_cleanup.py # 只清理 test_ 前缀的测试会话与评测批次
 ├── evaluation/                # 评测与消融子系统
 │   ├── datasets/              # 50 HumanEval + 50 MBPP + 10 自测任务
 │   ├── defect_sets/           # 50 注入缺陷 + 50 clean 对照
@@ -508,8 +585,11 @@ Graduation Project/
 │   ├── experiment-results.md  # 主实验/G5/缺陷集的最终结果与 CI
 │   └── requirements-traceability.md  # 开题报告要求与实现对照
 ├── tests/
-│   ├── conftest.py            # 测试会话收尾：清理 test_ 前缀数据
+│   ├── conftest.py            # 公共夹具（已登录测试 Client）与收尾清理 test_ 前缀数据
+│   ├── test_auth.py           # 密码哈希、JWT 签发/过期/篡改、注册登录改密与用户会话隔离
 │   ├── test_smoke.py          # 主链路、修复闭环、生成校验、测试执行器
+│   ├── test_chat_mode.py      # 对话融合：意图规则分类、scope 分流、代码提取、多轮摘要与 /api/chat/auto SSE
+│   ├── test_cors.py           # CORS 预检、跨域响应头与凭证兜底
 │   ├── test_rag.py            # 检索、查询扩展、SQL 信号、评估指标
 │   ├── test_interrupt.py      # 中断与恢复
 │   ├── test_uploads.py        # 真实 Office/PDF、OCR 桩、MD5、清单回滚、multipart 与索引重试
@@ -555,7 +635,8 @@ Graduation Project/
 
 ### 4. 数据表结构
 
-- **chat_conversations**：`conversation_id` VARCHAR(64) 主键、`mode`、`title`、`created_at`、`updated_at`
+- **users**：用户账户（`id` BIGINT AUTO_INCREMENT 主键、`username` 唯一、`password_hash` bcrypt 哈希、`display_name`、`email`、`created_at`、`updated_at`、`last_login_at`）
+- **chat_conversations**：`conversation_id` VARCHAR(64) 主键、`user_id`（归属用户，旧表启动时自动补列并建索引）、`mode`、`title`、`created_at`、`updated_at`
 - **chat_messages**：`id` BIGINT AUTO_INCREMENT 主键、`conversation_id`、`turn_no`、`role`、
   `kind`、`content`（LONGTEXT）、`created_at`，并在 `conversation_id` 上建索引
 - **experiment_batches**：实验批次（`name`、`kind`、`group_list`、`tasks_count`、`notes`、`output_dir`）
@@ -579,19 +660,32 @@ uv pip install -r requirements.txt
 
 # 3) 复制 .env.example 为 .env，填入大模型 API Key
 #    如 MySQL 需要密码，再补一行 DB_PASSWORD=你的数据库口令
-#    未配置 Key 时系统自动使用内置 Mock，链路仍可运行
+#    生产部署请同时设置 JWT_SECRET_KEY=随机长密钥（本地演示可用默认值）
+#    未填写可用云端 Key 时系统自动使用本地 Ollama；显式 FORCE_MOCK=1 时使用内置 Mock
 ```
+
+### 用户登录与鉴权配置
+
+- 用户表 `users` 与旧表 `chat_conversations.user_id` 在启动时自动创建/迁移，无需手动执行 SQL；
+- `JWT_SECRET_KEY`：HS256 签名密钥，生产环境务必通过 `.env` 改为随机长字符串；修改后旧 Token 立即失效；
+- `JWT_EXPIRE_MINUTES`：Token 有效期（分钟），默认 `10080`（7 天）；
+- 密码使用 bcrypt 随机盐哈希保存；登录成功后前端将 Token 存在浏览器 `localStorage`，请求自动携带
+  `Authorization: Bearer <token>`，收到 `401` 时自动清理登录态并回到登录页。
 
 ### 大模型与离线模式
 
 - 默认使用 **DeepSeek**（`.env` 中配置 `DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL=https://api.deepseek.com`，
   模型 `deepseek-chat`）；
 - 也可把 `LLM_PROVIDER` 设为 `doubao` 切换到火山方舟（OpenAI 兼容接口）；
-- 设置 `FORCE_MOCK=1` 可强制离线运行，Mock 使用确定性兜底代码，保证无网络也能演示完整链路。
+- **自动回退本地 Ollama**：当 `LLM_PROVIDER` 为 `deepseek`/`doubao` 但对应 API Key 为空（或 provider 无法识别）时，
+  系统会自动解析为本地 Ollama 配置（无需 Key），无需手动改 `LLM_PROVIDER`；`/api/health` 会显示
+  `provider=ollama`、`mode=local`、`configured_provider=<原配置>`、`fallback_to_ollama=true`；
+- 只有显式设置 `FORCE_MOCK=1` 或 `LLM_PROVIDER=mock` 时才会使用 Mock 离线兜底，适合固定演示或无网络调试。
 
 #### 本地 Ollama 接入
 
-系统已支持直接调用本机 Ollama，不需要 API Key。先启动 Ollama 并确认模型存在：
+系统支持直接调用本机 Ollama，不需要 API Key：既可以显式设置 `LLM_PROVIDER=ollama`，
+也可以在未配置可用云端 Key 时自动回退到本地 Ollama。先启动 Ollama 并确认模型存在：
 
 ```powershell
 ollama list          # 本机应能看到 qwen3.5:4b
@@ -606,8 +700,9 @@ OLLAMA_BASE_URL=http://127.0.0.1:11434
 OLLAMA_MODEL=qwen3.5:4b
 ```
 
-启动服务后访问 `/api/health`，会看到 `provider=ollama`、`mode=local`，前端状态栏显示
-“本地模型 · qwen3.5:4b”。DeepSeek、火山方舟和 Mock 的原有配置不受影响。
+启动服务后访问 `/api/health`，会看到 `provider=ollama`、`mode=local`（若由无云端 Key 自动回退而来，
+还会带 `fallback_to_ollama=true`），前端状态栏显示“本地模型 · qwen3.5:4b”。DeepSeek、火山方舟和 Mock
+的原有配置不受影响；云端 Key 可用时仍优先使用云端模型。
 
 | 变量 | 默认值 | 说明 |
 |---|---:|---|
@@ -650,19 +745,19 @@ OpenAI 兼容接口。单卡本地部署建议再设置 `REVIEW_PARALLEL=0`，�
 | `REVIEW_MAX_WORKERS` | `4` | 审查线程池上限 |
 | `EXPORT_MAX_BYTES` | `20971520` | ZIP 导出包上限（20MB） |
 | `TEST_MODE` | `0` | 设为 `1` 时会话编号带 `test_` 前缀，测试收尾只清理这类记录 |
-| `EVAL_DEFAULT_LIMIT` | `40` | 评测默认任务数 |
+| `EVAL_DEFAULT_LIMIT` | `110` | 评测默认任务数 |
 | `EVAL_MAX_ROUNDS` | 同 `MAX_ROUNDS` | 消融实验最大修复轮次 |
 
 ### 测试数据与过期索引清理
 
-**MySQL**：当前代码只使用 5 张表：`chat_conversations`、`chat_messages`、`experiment_batches`、
+**MySQL**：当前代码使用 6 张表：`users`、`chat_conversations`、`chat_messages`、`experiment_batches`、
 `experiment_runs`、`defect_metrics`。早期版本遗留的 LangGraph checkpoint 表（4 张）和旧
 `persistence` 架构表（8 张）已确认无任何运行代码引用，已从数据库删除；4 个 smoke 评测批次
-及其逐题/缺陷明细也已清空，5 张表的**表结构全部保留**，后续评测可继续写入。本次清理前的
+及其逐题/缺陷明细也已清空，现有表的**表结构全部保留**，后续评测可继续写入。本次清理前的
 表结构与数据备份在 `storage/backups/`（该目录被 Git 忽略）。
 
 **测试数据隔离**：设置 `TEST_MODE=1` 启动服务后，服务端与前端自动生成的会话编号统一以 `test_` 开头；
-`pytest` 结束时会通过 `tests/conftest.py` 自动调用清理，只删除 `test_` 前缀的会话及测试评测批次，
+`pytest` 结束时会通过 `tests/conftest.py` 自动调用清理，只删除 `test_` 前缀的会话、测试用户及测试评测批次，
 不会按时间或标题误删真实会话。也可手动执行：
 
 ```powershell
@@ -683,35 +778,49 @@ python -m scripts.cleanup_rag
 
 ```powershell
 # 启动后端（同时托管前端页面）
-python -m uvicorn api.server:app --host 127.0.0.1 --port 8000
+python main.py --host 127.0.0.1 --port 8000
 # 浏览器访问 http://localhost:8000
 ```
 
-在侧边栏可切换两种模式：
+在侧边栏可切换两个模式（智能体对话已融入两个模式）：
 
-- **代码生成**：输入需求，答案随各阶段完成逐行揭示（需求确认 → 代码 → 审核 → 测试）；
-  需求不明确时先弹出问答卡，回答后继续生成；失败时自动修复并追加新版本；
-- **只审核代码**：粘贴代码（可附测试），流式展示审核与测试结果，不生成代码；
+- **代码生成（默认）**：可直接和智能体聊天，也可输入需求或粘贴代码；聊天直接回复，代码生成/审核需求自动识别并进入对应流程，答案随各阶段完成逐行揭示；
+- **只审核代码**：可直接聊天或粘贴代码（可附测试），流式展示审核与测试结果；遇到代码生成需求只提示切换，不生成代码；
 - **添加附件**：选择文件后可只用于当前对话，或勾选“导入知识库”；附件列表显示重复复用、解析警告和
   索引进度，发送前可移除。图片与扫描 PDF 的识别文字会作为材料，不把图片当作通用视觉问答输入。
 
 ### 接口清单
 
+除 `/api/health`、`/api/auth/register`、`/api/auth/login` 外，所有 `/api/*` 接口均需在请求头携带
+`Authorization: Bearer <access_token>`；未登录或 Token 过期返回 `401`。在 `/docs` 页面可点击右上角
+“Authorize”粘贴登录返回的 Token 调试受保护接口。
+
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| GET | `/api/health` | 健康检查：模型、运行模式（`api`/`local`/`mock`）、MySQL、RAG 索引状态 |
-| GET | `/api/conversations` | 读取持久化会话列表（按更新时间倒序） |
-| POST | `/api/conversations` | 新建对话并立即持久化（刷新不丢失） |
-| GET | `/api/conversations/{id}` | 读取单个会话的全部消息 |
-| GET | `/api/conversations/{id}/export` | 导出会话结果 ZIP（`format=zip`，`scope=latest\|all`） |
-| PATCH | `/api/conversations/{id}` | 重命名会话（自定义标题） |
-| DELETE | `/api/conversations/{id}` | 删除会话及其消息，删除后重排消息编号 |
+| GET | `/api/health` | 健康检查：模型、运行模式（`api`/`local`/`mock`）、MySQL、RAG 索引状态（无需登录） |
+| POST | `/api/auth/register` | 注册用户（用户名 3–32 位、密码至少 6 位），返回 JWT 与用户资料并自动登录 |
+| POST | `/api/auth/login` | 用户名密码登录，返回 `access_token`、`token_type`、`expires_in` 与 `user` |
+| GET | `/api/auth/me` | 获取当前登录用户资料（需 Bearer Token） |
+| PATCH | `/api/auth/me` | 修改当前用户显示名称 / 邮箱（CRUD 更新） |
+| PUT | `/api/auth/password` | 校验当前密码后修改密码 |
+| GET | `/api/conversations` | 读取当前用户的会话列表（按更新时间倒序，用户间隔离） |
+| POST | `/api/conversations` | 新建对话并立即持久化到当前用户名下（刷新不丢失） |
+| GET | `/api/conversations/{id}` | 读取自己的单个会话全部消息；他人会话返回 404 |
+| GET | `/api/conversations/{id}/export` | 导出自己的会话结果 ZIP（`format=zip`，`scope=latest\|all`） |
+| PATCH | `/api/conversations/{id}` | 重命名自己的会话（自定义标题） |
+| DELETE | `/api/conversations/{id}` | 删除自己的会话及其消息，删除后重排消息编号 |
 | POST | `/api/uploads` | multipart 附件上传；`import_to_knowledge` 控制是否进入 RAG，逐文件返回结果 |
 | GET | `/api/knowledge/documents` | 列出已导入 RAG 的上传附件及元数据（不重复列出内置 Markdown） |
-| POST | `/api/chat/generate` | 代码生成完整链路（SSE 流式），`attachment_ids` 可引用已上传材料 |
-| POST | `/api/chat/review` | 仅审核模式（SSE 流式），支持粘贴代码与代码/文档附件 |
+| POST | `/api/chat/auto` | 对话统一入口（SSE 流式）：`scope=generate` 支持聊天/生成/审核分流；`scope=review` 支持聊天/审核；默认 `all` 兼容旧调用；结果带 `intent`、`chat_reply` |
+| POST | `/api/chat/generate` | 代码生成完整链路（SSE 流式），`attachment_ids` 可引用已上传材料（兼容旧接口） |
+| POST | `/api/chat/review` | 仅审核模式（SSE 流式），支持粘贴代码与代码/文档附件（兼容旧接口） |
 | POST | `/api/chat/resume` | 提交澄清回答并恢复被中断的生成链路（SSE） |
-| GET | `/` | 前端首页 |
+| GET | `/` | 前端首页（登录成功后可进入主界面） |
+
+跨域（CORS）由 `CORSMiddleware` 统一处理：默认放行任意来源、方法与请求头，并暴露
+`Content-Disposition` 以便跨域下载 ZIP 时读取文件名；可在 `.env` 中用 `CORS_ORIGINS`
+配置来源白名单，并用 `CORS_ALLOW_CREDENTIALS=1` 允许浏览器携带凭证（来源为 `*` 时会
+自动关闭凭证，避免违反浏览器 CORS 规范）。
 
 ---
 
@@ -719,31 +828,35 @@ python -m uvicorn api.server:app --host 127.0.0.1 --port 8000
 
 ```powershell
 ruff check .                    # 代码规范检查
-pytest                          # 全量测试（当前 89 项；结束后自动清理 test_ 前缀数据）
-python -m compileall -q api config graph models prompts services scripts evaluation
+pytest                          # 全量测试（当前 135 项；结束后自动清理 test_ 前缀数据）
+python -m compileall -q main.py api config graph models prompts services scripts evaluation tests
 node --check web/app.js         # 前端 JavaScript 语法检查
 python -m scripts.evaluate_rag  # RAG 检索评估
 python -m evaluation.run_ablation --limit 3   # 消融 dry-run
 python -m evaluation.run_defects --buggy-limit 2 --clean-limit 2
 ```
 
-当前测试集共 **89 项**，覆盖：
+当前测试集共 **135 项**，覆盖：
 
 - 主链路生成、仅审核、离线兜底、模型 JSON 对象校验与生成结果重试；
-- 本地 Ollama 无 Key 仍在线、JSON/纯文本请求分流（`tests/test_local_provider.py`）；
+- 用户认证与隔离：bcrypt 随机盐哈希、标准三段式 HS256 JWT 解码/篡改/过期拒绝、注册自动登录、重复用户名 409、错误密码 401、当前用户资料读取与修改、改密后旧密码失效，以及双用户会话 CRUD 隔离（读取/重命名/删除/聊天复用他人会话均拒绝，`tests/test_auth.py`）；
+- 对话融合：意图规则分类（聊天/生成/审核）、`scope=generate` 与 `scope=review` 分流、只审核模式拦截生成需求、代码块/自然语言前缀提取代码、`test_code` 传入审核、生成/审核结果摘要进入聊天上下文、`/api/chat/auto` SSE 与空输入校验，以及前端两模式接口约束（`tests/test_chat_mode.py`）；
+  提示词证据式审核边界、置信度口径、数据/指令注入防护与生成/修复流程自检；
+- 本地 Ollama 无 Key 仍在线、JSON/纯文本请求分流、云端 Key 缺失/空白/未知 provider 自动回退本地 Ollama、显式 Mock 优先级与 `/api/health` 回退状态（`tests/test_local_provider.py`）；
 - 需求中断与恢复（`tests/test_interrupt.py`）；
 - pytest 失败转阻断项、修复节点拿到失败原因；
 - 空测试文件清理、旧 JUnit 报告隔离；
 - RAG 查询扩展、SQL 信号命中、混合检索、MMR 与三模式评估指标；
 - 三路审查提示词隔离、同问题去重、跨视角冲突检测与第四路仲裁；
 - 会话结果 ZIP 导出、`latest/all` 范围与接口错误处理；
+- CORS 预检、跨域响应头、导出文件名暴露与 `*` 来源下的凭证兜底（`tests/test_cors.py`）；
 - 多语言识别、四语言离线项目、HTML 本地资源检查、路径穿越拒绝、Java/C 非交互运行、多文件 ZIP 结构；
 - G1–G5 分组差异、G4 生产图闭环、多采样任务级聚合与置信区间；
 - 真实 DOCX/XLSX/XLS/PDF 解析、Excel 原始行号与公式保留、PDF 单页 OCR 异常隔离；
 - 图片/扫描 PDF OCR 桩、文本编码、图片 OCR 无文字提示；
 - 原始字节 MD5 去重、同名不同内容、重复上传不重写 manifest、清单失败回滚；
 - 仅聊天/知识库隔离、损坏清单保护、缺失文本恢复、对话字符预算、multipart 上传和索引失败重试；
-- `test_` 前缀测试会话/评测批次隔离与收尾清理，避免测试数据在 MySQL 中累积。
+- `test_` 前缀测试会话、测试用户/评测批次隔离与收尾清理，避免测试数据在 MySQL 中累积。
 
 `tests/verify_chat_loop.py` 以确定性方式验证“审核 → 测试 → 修复”闭环，不依赖模型当次发挥。
 OCR 单元测试使用可重复桩，真实 RapidOCR 中英文识别另行做端到端验证，避免模型初始化拖慢回归套件。
@@ -782,6 +895,3 @@ OCR 单元测试使用可重复桩，真实 RapidOCR 中英文识别另行做端
 
 本项目采用 [MIT License](LICENSE)。HumanEval 与 MBPP 评测数据遵循各自上游许可，
 详见 `evaluation/datasets/SOURCES.md`。
-
-
-
