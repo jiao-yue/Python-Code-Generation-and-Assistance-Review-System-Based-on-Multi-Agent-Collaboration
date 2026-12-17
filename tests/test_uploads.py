@@ -9,12 +9,11 @@ from __future__ import annotations
 from io import BytesIO
 
 import pytest
-from fastapi.testclient import TestClient
 
 from config import settings
-from services import document_parser
-from services.document_parser import UploadError, parse_document
-from services.upload_service import UploadService
+from services.files import document_parser
+from services.files.document_parser import UploadError, parse_document
+from services.files.upload_service import UploadService
 
 
 @pytest.fixture
@@ -274,7 +273,7 @@ def test_chat_text_budget_includes_truncation_marker(upload_store, monkeypatch) 
 
 def test_generation_and_review_keep_code_separate_from_markdown(upload_store) -> None:
     """审核附件使用 Python 注释分隔，不混入 RAG 的 Markdown 表格标记。"""
-    from api.server import _generation_input, _review_input
+    from api.streaming import _generation_input, _review_input
 
     saved = upload_store.save_upload("sample.py", b"def add(a, b):\n    return a + b\n")
     attachments = upload_store.attachments_for_chat([saved.record["id"]])
@@ -286,9 +285,11 @@ def test_generation_and_review_keep_code_separate_from_markdown(upload_store) ->
     compile(review, "sample.py", "exec")
 
 
-def test_multipart_upload_refreshes_rag_once_for_duplicates(upload_store, monkeypatch) -> None:
+def test_multipart_upload_refreshes_rag_once_for_duplicates(
+    upload_store, monkeypatch, client
+) -> None:
     """multipart 接口可用；重复知识文件不会触发第二次索引刷新。"""
-    from api import server
+    from api import routes
 
     class FakeRag:
         def __init__(self) -> None:
@@ -300,9 +301,8 @@ def test_multipart_upload_refreshes_rag_once_for_duplicates(upload_store, monkey
             return True
 
     fake_rag = FakeRag()
-    monkeypatch.setattr(server, "upload_service", upload_store)
-    monkeypatch.setattr(server, "rag_retriever", fake_rag)
-    client = TestClient(server.app)
+    monkeypatch.setattr(routes, "upload_service", upload_store)
+    monkeypatch.setattr(routes, "rag_retriever", fake_rag)
     content = b"# API upload\n\nUnique knowledge for endpoint testing.\n"
 
     first = client.post(
@@ -325,9 +325,11 @@ def test_multipart_upload_refreshes_rag_once_for_duplicates(upload_store, monkey
     assert fake_rag.calls == 1
 
 
-def test_failed_index_refresh_can_retry_with_duplicate_file(upload_store, monkeypatch) -> None:
+def test_failed_index_refresh_can_retry_with_duplicate_file(
+    upload_store, monkeypatch, client
+) -> None:
     """首次刷新失败后，重传 MD5 重复文件仍会重试，而不是被去重逻辑挡住。"""
-    from api import server
+    from api import routes
 
     class FlakyRag:
         def __init__(self) -> None:
@@ -339,10 +341,9 @@ def test_failed_index_refresh_can_retry_with_duplicate_file(upload_store, monkey
             return self.calls > 1
 
     fake_rag = FlakyRag()
-    monkeypatch.setattr(server, "upload_service", upload_store)
-    monkeypatch.setattr(server, "rag_retriever", fake_rag)
-    monkeypatch.setattr(server, "_knowledge_refresh_pending", False)
-    client = TestClient(server.app)
+    monkeypatch.setattr(routes, "upload_service", upload_store)
+    monkeypatch.setattr(routes, "rag_retriever", fake_rag)
+    monkeypatch.setattr(routes, "_knowledge_refresh_pending", False)
     content = b"# Retry upload\n\nRetry index refresh after a transient failure.\n"
 
     first = client.post(
@@ -351,7 +352,7 @@ def test_failed_index_refresh_can_retry_with_duplicate_file(upload_store, monkey
         data={"import_to_knowledge": "true"},
     )
     assert first.json()["index_refreshed"] is False
-    assert server._knowledge_refresh_pending is True
+    assert routes._knowledge_refresh_pending is True
 
     second = client.post(
         "/api/uploads",
@@ -361,17 +362,16 @@ def test_failed_index_refresh_can_retry_with_duplicate_file(upload_store, monkey
     assert second.json()["results"][0]["status"] == "duplicate"
     assert second.json()["index_refreshed"] is True
     assert fake_rag.calls == 2
-    assert server._knowledge_refresh_pending is False
+    assert routes._knowledge_refresh_pending is False
 
 
 def test_multipart_reports_file_error_without_rolling_back_success(
-    upload_store, monkeypatch
+    upload_store, monkeypatch, client
 ) -> None:
     """不支持旧 .doc 时给出明确错误，同批合法文件仍可成功。"""
-    from api import server
+    from api import routes
 
-    monkeypatch.setattr(server, "upload_service", upload_store)
-    client = TestClient(server.app)
+    monkeypatch.setattr(routes, "upload_service", upload_store)
     response = client.post(
         "/api/uploads",
         files=[
