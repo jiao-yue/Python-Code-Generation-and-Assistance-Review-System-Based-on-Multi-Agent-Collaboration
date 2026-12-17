@@ -1,7 +1,7 @@
 """
 chat_graph：用 LangGraph 构建新链路的状态图。
 
-两条流程（入口按模式分流）：
+三条流程（入口按模式分流）：
 
   生成模式 generate：
       START → 需求确认 clarify → 代码生成 generate → 代码审核 review
@@ -10,8 +10,14 @@ chat_graph：用 LangGraph 构建新链路的状态图。
   仅审核模式 review：
       START → 审核 review_only → 测试 test_only → 完成
 
-节点只负责“调用服务 + 写状态”：大模型调用见 services/chat_llm.py，
-文件落盘、静态工具与 pytest 见 services/chat_workspace.py。
+  对话入口 chat（/api/chat/auto，前端两个模式共用，按 scope 限定范围）：
+      START → 意图识别 classify →（条件边）
+          chat     → 普通聊天 chat → 完成
+          generate → scope=review 时仅返回切换提示；否则复用生成链路 clarify → ...
+          review   → 复用仅审核链路 review_only → ...
+
+节点只负责“调用服务 + 写状态”：大模型调用见 services/chat/chat_llm.py，
+文件落盘、静态工具与 pytest 见 services/runtime/chat_workspace.py。
 
 对外提供两种执行方式：
     run_chat_pipeline    ：一次性执行，返回完整状态（便于测试）；
@@ -20,6 +26,7 @@ chat_graph：用 LangGraph 构建新链路的状态图。
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -43,19 +50,22 @@ from models.chat_schemas import (
     ReviewScorecard,
 )
 from models.common import PytestResult, Severity
-from services.chat_llm import ChatLLMService
-from services.chat_workspace import ChatWorkspace
-from services.language_detect import (
+from services.chat.chat_llm import ChatLLMService
+from services.chat.intent_classifier import classify_intent_rules
+from services.chat.language_detect import (
     detect_file_hints,
     detect_project_type,
     normalize_language,
     safe_project_name,
 )
-from services.rag_retriever import build_query, rag_retriever
-from services.review_scorecard import build_scorecard, filter_low_confidence
+from services.rag.rag_retriever import build_query, rag_retriever
+from services.review.review_scorecard import build_scorecard, filter_low_confidence
+from services.runtime.chat_workspace import ChatWorkspace
 
 # 各节点在前端展示的中文阶段名（用于流式事件）
 STAGE_LABELS: dict[str, str] = {
+    "classify": "正在理解你的问题…",
+    "chat": "正在思考回复…",
     "clarify": "正在确认需求…",
     "ask": "正在合并需求补充…",
     "generate": "正在生成代码…",
@@ -263,7 +273,11 @@ def _apply_pytest_result(
 class ChatGraphState(TypedDict, total=False):
     """新链路在各节点间传递的共享状态。"""
 
-    mode: str  # generate / review
+    mode: str  # generate / review / chat（chat 为对话式入口，自动识别意图）
+    scope: str  # 对话入口的作用域：all（三意图）/ generate（默认生成）/ review（只审核）
+    intent: str  # 实际意图：chat / generate / review
+    chat_reply: str  # 普通聊天的文字回复
+    chat_history: list[dict[str, str]]  # 普通聊天的多轮上下文（role/content）
     run_id: str  # 运行 ID
     raw_requirement: str  # 用户原始需求
     pasted_code: str  # 仅审核模式：粘贴的代码
@@ -444,6 +458,95 @@ def _offline_project(confirmed: ConfirmedRequirement) -> dict[str, Any]:
         "run_command": "python app.py",
         "files": files,
     }
+
+
+# ===========================================================================
+# 节点：对话式入口（意图识别 + 普通聊天，嵌入代码生成 / 只审核模式）
+# ===========================================================================
+# 附件正文的标题行（服务端拼接附件时生成，如“【附件：foo.py】”），
+# 自动分流到审核链路时需要剥掉，否则会被当作非法代码行参与语法检查。
+_ATTACHMENT_HEADER_RE = re.compile(r"^【附件：[^】]+】\s*$", re.MULTILINE)
+_FENCED_CODE_RE = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
+_CODE_START_RE = re.compile(
+    r"^\s*(def |class |import |from |@|if __name__|print\(|[A-Za-z_]\w*\s*=)"
+)
+_REVIEW_SCOPE_GUIDE = (
+    "当前处于「只审核代码」模式，我只对代码做审查与测试，不生成或改写代码。\n\n"
+    "如果你需要实现或修改代码，请切换到「代码生成」；"
+    "如果想让我审查代码，直接粘贴代码或添加代码附件即可。"
+)
+
+
+def _extract_review_code(text: str) -> str:
+    """从对话输入中提取待审核代码：优先代码围栏，其次去掉自然语言前缀。"""
+    cleaned = _ATTACHMENT_HEADER_RE.sub("", text).strip()
+    fenced = _FENCED_CODE_RE.findall(cleaned)
+    if fenced:
+        candidate = max(fenced, key=len).strip()
+        if candidate:
+            return candidate
+    lines = cleaned.splitlines()
+    for index, line in enumerate(lines):
+        if _CODE_START_RE.match(line):
+            prefix = " ".join(lines[:index]).strip()
+            # 前缀是自然语言请求（如“帮我看看这段代码：”）时剥掉，只保留代码
+            if prefix and re.search(r"[\u4e00-\u9fff]", prefix):
+                return "\n".join(lines[index:]).strip()
+            break
+    return cleaned or text
+
+
+def _offline_chat_reply(text: str) -> str:
+    """离线模式的普通聊天兜底回复：不调用大模型，但仍给出明确可用的说明。"""
+    content = (text or "").strip()
+    if any(word in content for word in ("你好", "您好", "hi", "hello", "嗨")):
+        return (
+            "你好！当前是**离线模式**，还没有配置可用的大模型，所以我暂时不能进行自由对话。\n\n"
+            "你可以在 `.env` 中配置 DeepSeek / 火山方舟 / Ollama 任一模型后重启服务再来聊天；"
+            "也可以直接输入代码需求（例如“写一个求平均值的函数”），"
+            "离线演示链路仍会给出最小可运行结果。"
+        )
+    return (
+        "当前是**离线模式**，无法调用大模型进行自由对话。\n\n"
+        "配置模型 API Key（或启动本机 Ollama）后重启服务，我就能像正常助手一样陪你聊天、"
+        "解答问题；你也可以直接输入代码需求，系统会自动识别并进入生成或审核流程。"
+    )
+
+
+def classify_node(state: ChatGraphState) -> dict[str, Any]:
+    """对话式入口：判断用户输入属于普通聊天、代码生成还是代码审核。
+
+    - 在线：优先用大模型做意图识别（失败自动回退规则分类）；
+    - 离线：直接用确定性规则分类，保证测试与离线演示结果稳定；
+    - 只审核作用域（scope=review）不会生成代码，若识别为生成需求则直接给出模式提示。
+    识别为 review 时，把用户输入本身当作待审核代码交给后续只审核链路。
+    """
+    text = state["raw_requirement"]
+    llm = ChatLLMService()
+    intent = classify_intent_rules(text) if llm.offline else llm.classify_intent(text)
+    scope = state.get("scope") or "all"
+    patch: dict[str, Any] = {"intent": intent, "status": "RUNNING"}
+    if scope == "review" and intent == "generate":
+        patch["intent"] = "chat"
+        patch["chat_reply"] = _REVIEW_SCOPE_GUIDE
+        return patch
+    if intent == "review":
+        patch["pasted_code"] = state.get("pasted_code") or _extract_review_code(text)
+    return patch
+
+
+def chat_reply_node(state: ChatGraphState) -> dict[str, Any]:
+    """普通聊天：像日常 AI 助手一样直接回复，不生成代码也不进入审核流程。"""
+    direct = (state.get("chat_reply") or "").strip()
+    if direct:
+        return {"chat_reply": direct, "status": "COMPLETED"}
+    text = state["raw_requirement"]
+    llm = ChatLLMService()
+    if llm.offline:
+        reply = _offline_chat_reply(text)
+    else:
+        reply = llm.chat_reply(text, state.get("chat_history") or [])
+    return {"chat_reply": reply, "status": "COMPLETED"}
 
 
 def clarify_node(state: ChatGraphState) -> dict[str, Any]:
@@ -886,8 +989,23 @@ def finish_review_node(state: ChatGraphState) -> dict[str, Any]:
 # 条件边
 # ===========================================================================
 def route_by_mode(state: ChatGraphState) -> str:
-    """入口分流：按模式选择生成或仅审核流程。"""
-    return "review" if state.get("mode") == "review" else "generate"
+    """入口分流：按模式选择生成、仅审核或智能对话（先做意图识别）。"""
+    mode = state.get("mode")
+    if mode == "review":
+        return "review"
+    if mode == "chat":
+        return "classify"
+    return "generate"
+
+
+def route_after_classify(state: ChatGraphState) -> str:
+    """意图识别后分流：普通聊天 / 代码生成 / 代码审核。"""
+    intent = state.get("intent")
+    if intent == "generate":
+        return "generate"
+    if intent == "review":
+        return "review"
+    return "chat"
 
 
 def route_after_clarify(state: ChatGraphState) -> str:
@@ -913,6 +1031,8 @@ def build_chat_graph():
     """注册节点与边，返回编译后的可执行图（带内存检查点，支持中断恢复）。"""
     g = StateGraph(ChatGraphState)
 
+    g.add_node("classify", classify_node)
+    g.add_node("chat", chat_reply_node)
     g.add_node("clarify", clarify_node)
     g.add_node("ask", ask_node)
     g.add_node("generate", generate_node)
@@ -925,12 +1045,20 @@ def build_chat_graph():
     g.add_node("test_only", test_only_node)
     g.add_node("finish_review", finish_review_node)
 
-    # 入口按模式分流
+    # 入口按模式分流：生成 / 仅审核 / 对话式自动识别（前端两个模式按 scope 共用）
     g.add_conditional_edges(
         START,
         route_by_mode,
-        {"generate": "clarify", "review": "review_only"},
+        {"generate": "clarify", "review": "review_only", "classify": "classify"},
     )
+
+    # 对话式入口：意图识别 → 普通聊天直接结束；代码需求复用生成/审核链路
+    g.add_conditional_edges(
+        "classify",
+        route_after_classify,
+        {"chat": "chat", "generate": "clarify", "review": "review_only"},
+    )
+    g.add_edge("chat", END)
 
     # 生成模式：需求确认 →（有疑问则中断询问）→ 生成 → 审核 → 测试 → 修复闭环
     g.add_conditional_edges(
@@ -1002,10 +1130,17 @@ def _initial_state(
     confirmed_override: ConfirmedRequirement | None = None,
     test_code_override: str = "",
     arbitration: bool | None = None,
+    chat_history: list[dict[str, str]] | None = None,
+    scope: str = "all",
 ) -> ChatGraphState:
     """组装图的初始状态。"""
     return {
         "mode": mode,
+        "scope": scope,
+        # 显式模式直接确定意图；对话式入口（chat）先留空，由 classify 节点识别
+        "intent": mode if mode in ("generate", "review") else "",
+        "chat_reply": "",
+        "chat_history": list(chat_history or []),
         "run_id": uuid.uuid4().hex[:12],
         "raw_requirement": raw_requirement,
         "pasted_code": pasted_code,
@@ -1029,6 +1164,8 @@ def run_chat_pipeline(
     confirmed_override: ConfirmedRequirement | None = None,
     test_code_override: str = "",
     arbitration: bool | None = None,
+    chat_history: list[dict[str, str]] | None = None,
+    scope: str = "all",
 ) -> ChatGraphState:
     """一次性执行新链路，返回完整状态（便于测试与脚本调用）。"""
     init = _initial_state(
@@ -1040,6 +1177,8 @@ def run_chat_pipeline(
         confirmed_override,
         test_code_override,
         arbitration,
+        chat_history,
+        scope,
     )
     config = {"configurable": {"thread_id": thread_id or uuid.uuid4().hex[:12]}}
     return CHAT_GRAPH.invoke(init, config)
@@ -1056,6 +1195,8 @@ def stream_chat_pipeline(
     confirmed_override: ConfirmedRequirement | None = None,
     test_code_override: str = "",
     arbitration: bool | None = None,
+    chat_history: list[dict[str, str]] | None = None,
+    scope: str = "all",
 ) -> Iterator[dict[str, Any]]:
     """逐节点产出事件；遇到需求中断时产出 interrupt 事件并结束本次流。
 
@@ -1076,6 +1217,8 @@ def stream_chat_pipeline(
         confirmed_override,
         test_code_override,
         arbitration,
+        chat_history,
+        scope,
     )
     final_state: dict[str, Any] = dict(init)
     # 有回答时用 Command 从断点恢复；否则从初始状态开始一次新运行
