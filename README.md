@@ -507,14 +507,25 @@ Graduation Project/
 │   └── settings.py            # 全局配置：路径、模型、MySQL、CORS、RAG、上传、评测等
 ├── api/                       # FastAPI 接入层（HTTP/SSE 相关代码集中于此）
 │   ├── __init__.py            # 包说明
-│   ├── auth.py                # 注册/登录/当前用户/资料与改密接口 + JWT 鉴权依赖
-│   ├── routes.py              # 健康检查、会话、导出、上传与聊天 SSE 接口（均按登录用户鉴权）
-│   ├── schemas.py             # Pydantic 请求体模型（含认证请求模型）
+│   ├── deps.py                # JWT Bearer 鉴权依赖：get_current_user、CurrentUser、401 统一响应
+│   ├── routers/               # 模块化路由（统一挂载到 /api 前缀，按业务域拆分）
+│   │   ├── __init__.py        # 路由汇总：api_router（/api + 5 个子路由）
+│   │   ├── system.py          # GET /api/health 健康检查
+│   │   ├── auth.py            # /api/auth/* 注册、登录、当前用户、资料与改密
+│   │   ├── conversations.py   # /api/conversations* 会话 CRUD 与 ZIP 导出
+│   │   ├── uploads.py         # /api/uploads 附件上传、/api/knowledge/documents 知识文档
+│   │   └── chat.py            # /api/chat/generate|review|auto|resume（SSE 流式）
+│   ├── schemas/               # Pydantic 请求体模型（按业务域拆分后统一导出）
+│   │   ├── __init__.py        # 汇总导出全部请求模型
+│   │   ├── auth.py            # 认证模块请求体
+│   │   ├── conversations.py   # 会话创建/重命名请求体
+│   │   └── chat.py            # 生成/审核/自动分流/澄清恢复请求体
 │   └── streaming.py           # SSE 流、历史上下文与附件输入拼装（落库带会话归属）
 ├── web/                       # 前端（HTML/CSS/JS，无需构建）
 │   ├── index.html             # 单页结构：登录/注册页、主界面、账户设置弹窗（纯文字，无图片/logo）
 │   ├── styles.css             # 豆包式样式、登录/弹窗样式、左右布局、流式光标、历史项与窄屏适配
-│   └── app.js                 # 登录态管理、Bearer 请求头、会话 CRUD、SSE 流式、附件与富文本渲染
+│   ├── api.js                 # 统一 API 客户端：集中管理接口路径、JWT 请求头、401、JSON/表单/下载/SSE
+│   └── app.js                 # 登录态管理、会话 CRUD、流式事件处理、附件与富文本渲染（不直接 fetch）
 ├── graph/
 │   └── chat_graph.py          # LangGraph 状态图：节点、条件边、中断恢复、阶段流式
 ├── models/
@@ -822,6 +833,15 @@ python main.py --host 127.0.0.1 --port 8000
 配置来源白名单，并用 `CORS_ALLOW_CREDENTIALS=1` 允许浏览器携带凭证（来源为 `*` 时会
 自动关闭凭证，避免违反浏览器 CORS 规范）。
 
+前后端接口采用统一的模块化组织，URL 与返回结构保持完全兼容：
+
+- **后端**：`main.py` 只挂载 `api/routers/__init__.py` 的 `api_router`；系统、认证、会话、
+  附件与对话五个子路由分别在 `api/routers/` 下独立维护，鉴权统一复用 `api/deps.py`，
+  请求体模型按域放在 `api/schemas/`。
+- **前端**：`web/api.js` 的 `ApiClient` 按相同业务域封装 `auth / system / conversations /
+  uploads / chat` 五组方法，统一注入 `Authorization: Bearer`、解析错误、处理 401 回登录、
+  解析 SSE 与下载 ZIP；`web/app.js` 只调用 `ApiClient`，不再散落 `fetch` 与接口路径。
+
 ---
 
 ## 九、测试与质量
@@ -830,6 +850,7 @@ python main.py --host 127.0.0.1 --port 8000
 ruff check .                    # 代码规范检查
 pytest                          # 全量测试（当前 135 项；结束后自动清理 test_ 前缀数据）
 python -m compileall -q main.py api config graph models prompts services scripts evaluation tests
+node --check web/api.js         # 统一 API 客户端语法检查
 node --check web/app.js         # 前端 JavaScript 语法检查
 python -m scripts.evaluate_rag  # RAG 检索评估
 python -m evaluation.run_ablation --limit 3   # 消融 dry-run
