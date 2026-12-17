@@ -210,11 +210,11 @@ main.py ───────────► api
 api ───────────────► graph ───────────────► services ───────────────► models
  │                     │                        │
  └──► services         └──► models              └──► prompts ─────────► models
-evaluation ──────────► graph / services / models
+ evaluation ──────────► graph / services / models
 ```
 
 - `main.py` 是唯一启动入口（也可用 `uvicorn main:app` 启动），只负责解析参数并运行应用；
-- `main.py` 集中负责应用创建、CORS、静态资源与启动；`api/` 接入层（`routes.py` 路由、`schemas.py` 请求模型、`streaming.py` SSE 工具）
+- `main.py` 集中负责应用创建、CORS、静态资源与启动；`api/` 接入层按模块组织：`deps.py` 统一 JWT 鉴权依赖、`routers/`（system/auth/conversations/uploads/chat）按业务域提供路由并由 `routers/__init__.py` 汇总为 `/api` 路由、`schemas/` 按域存放请求模型、`streaming.py` 提供 SSE 工具；前端 `web/api.js` 以 `ApiClient` 按同名业务域统一封装请求
   只做 HTTP/SSE 适配与参数校验，不直接实现审核、修复或实验逻辑；
 - `graph/chat_graph.py` 负责节点编排与条件边，节点内部调用 `services`；
 - `services` 按功能分为 `chat/`（模型与对话）、`review/`（审查与静态分析）、`rag/`（检索增强）、
