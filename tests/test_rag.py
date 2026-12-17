@@ -4,8 +4,8 @@ import math
 
 from models.chat_schemas import ConfirmedRequirement, RagHit
 from prompts.chat_prompts import generate_solution_prompt, review_code_prompt
-from services.rag_eval import ndcg_at_k, recall_at_k, reciprocal_rank
-from services.rag_retriever import build_query, expand_queries, rag_retriever
+from services.rag.rag_eval import ndcg_at_k, recall_at_k, reciprocal_rank
+from services.rag.rag_retriever import build_query, expand_queries, rag_retriever
 
 
 def test_index_builds_and_counts_chunks() -> None:
@@ -79,7 +79,7 @@ def test_generate_prompt_contains_retrieved_knowledge() -> None:
 
 def test_index_rebuilds_after_knowledge_changes(tmp_path, monkeypatch) -> None:
     """知识库内容变化后，索引应自动重建，而不是沿用旧内容。"""
-    import services.rag_retriever as rag_module
+    import services.rag.rag_retriever as rag_module
 
     knowledge = tmp_path / "knowledge"
     knowledge.mkdir()
@@ -89,7 +89,7 @@ def test_index_rebuilds_after_knowledge_changes(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(rag_module.settings, "KNOWLEDGE_DIR", knowledge)
     monkeypatch.setattr(rag_module.settings, "RAG_DIR", tmp_path / "rag")
     monkeypatch.setattr(rag_module.settings, "RAG_COLLECTION", "test_kb")
-    monkeypatch.setattr("services.upload_service.upload_service.knowledge_files", lambda: [])
+    monkeypatch.setattr("services.files.upload_service.upload_service.knowledge_files", lambda: [])
 
     first = rag_module.RagRetriever()
     assert first.ensure_index() is True
@@ -103,7 +103,7 @@ def test_index_rebuilds_after_knowledge_changes(tmp_path, monkeypatch) -> None:
 
 def test_uploaded_markdown_is_loaded_after_refresh(tmp_path, monkeypatch) -> None:
     """上传知识只有 refresh 后才进入现有实例，且片段数与检索内容同步更新。"""
-    import services.rag_retriever as rag_module
+    import services.rag.rag_retriever as rag_module
 
     knowledge = tmp_path / "knowledge"
     knowledge.mkdir()
@@ -116,14 +116,14 @@ def test_uploaded_markdown_is_loaded_after_refresh(tmp_path, monkeypatch) -> Non
     monkeypatch.setattr(rag_module.settings, "KNOWLEDGE_DIR", knowledge)
     monkeypatch.setattr(rag_module.settings, "RAG_DIR", tmp_path / "rag")
     monkeypatch.setattr(rag_module.settings, "RAG_COLLECTION", "test_upload_refresh")
-    monkeypatch.setattr("services.upload_service.upload_service.knowledge_files", lambda: [])
+    monkeypatch.setattr("services.files.upload_service.upload_service.knowledge_files", lambda: [])
 
     retriever = rag_module.RagRetriever()
     assert retriever.ensure_index() is True
     assert retriever.chunk_count == 1
 
     monkeypatch.setattr(
-        "services.upload_service.upload_service.knowledge_files", lambda: [uploaded]
+        "services.files.upload_service.upload_service.knowledge_files", lambda: [uploaded]
     )
     assert retriever.refresh() is True
     assert retriever.chunk_count == 2

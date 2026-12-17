@@ -54,7 +54,7 @@ def test_offline_review_pipeline(offline) -> None:
 def test_scorecard_deterministic() -> None:
     """同样的空问题清单 + 全绿测试，应得到 A 级且门禁通过。"""
     from models.common import PytestResult
-    from services.review_scorecard import build_scorecard
+    from services.review.review_scorecard import build_scorecard
 
     green = PytestResult(returncode=0, total=2, passed=2, failed=0, all_green=True)
     card = build_scorecard([], green)
@@ -144,7 +144,7 @@ def test_test_source_item_is_not_filtered() -> None:
     """pytest 失败项是确定性结果，不能按 LLM 置信度阈值过滤掉。"""
     from models.chat_schemas import CodeReviewItem
     from models.common import Severity
-    from services.review_scorecard import filter_low_confidence
+    from services.review.review_scorecard import filter_low_confidence
 
     item = CodeReviewItem(
         view="test",
@@ -173,7 +173,7 @@ def test_review_only_without_tests_is_not_blocking() -> None:
 def test_workspace_removes_stale_test_file(tmp_path, monkeypatch) -> None:
     """修复轮次没有测试代码时，不能把上一版 test_solution.py 留在目录里。"""
     from config import settings
-    from services.chat_workspace import ChatWorkspace
+    from services.runtime.chat_workspace import ChatWorkspace
 
     monkeypatch.setattr(settings, "GENERATED_DIR", tmp_path)
     workspace = ChatWorkspace("stale-test")
@@ -186,7 +186,7 @@ def test_workspace_removes_stale_test_file(tmp_path, monkeypatch) -> None:
 
 def test_test_runner_ignores_stale_junit(tmp_path) -> None:
     """上一轮的 JUnit 报告不能影响本轮统计。"""
-    from services.test_runner import TestRunner
+    from services.runtime.test_runner import TestRunner
 
     (tmp_path / "test_ok.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
     (tmp_path / "junit_report.xml").write_text(
@@ -203,7 +203,7 @@ def test_test_runner_ignores_stale_junit(tmp_path) -> None:
 def test_generate_solution_retries_incomplete_output(monkeypatch) -> None:
     """模型返回空字段时应带错误提示重试，而不是把空代码交给后续节点。"""
     from models.chat_schemas import ConfirmedRequirement
-    from services.chat_llm import ChatLLMService
+    from services.chat.chat_llm import ChatLLMService
 
     confirmed = ConfirmedRequirement(
         title="测试",
@@ -234,7 +234,7 @@ def test_fix_prompt_formats_missing_line_number() -> None:
     """测试失败项没有行号时，修复提示词不能出现“行None”。"""
     from models.chat_schemas import CodeReviewItem
     from models.common import Severity
-    from services.chat_llm import ChatLLMService
+    from services.chat.chat_llm import ChatLLMService
 
     item = CodeReviewItem(
         view="test",
@@ -255,7 +255,7 @@ def test_model_json_must_be_an_object(raw: str) -> None:
     """合法但非对象的 JSON 也要明确拒绝，由模型重试机制处理。"""
     import json
 
-    from services.chat_llm import ChatLLMService
+    from services.chat.chat_llm import ChatLLMService
 
     with pytest.raises(json.JSONDecodeError, match="顶层必须是对象"):
         ChatLLMService._parse_json(raw)

@@ -8,8 +8,8 @@ from graph.chat_graph import _dedupe_review_items
 from models.chat_schemas import CodeReviewItem
 from models.common import Severity
 from prompts.chat_prompts import arbitration_prompt, review_code_view_prompt
-from services.chat_llm import ChatLLMService
-from services.review_arbiter import apply_arbitration, find_conflict_groups
+from services.chat.chat_llm import ChatLLMService
+from services.review.review_arbiter import apply_arbitration, find_conflict_groups
 
 
 def test_view_prompt_is_scoped() -> None:
@@ -46,7 +46,7 @@ def test_dedupe_keeps_higher_severity() -> None:
 
 def test_review_code_view_forces_view(monkeypatch) -> None:
     """模型返回错误 view 时，以本次请求视角为准。"""
-    from services.chat_llm import ChatLLMService
+    from services.chat.chat_llm import ChatLLMService
 
     service = ChatLLMService()
     monkeypatch.setattr(
@@ -203,4 +203,3 @@ def test_arbitration_prompt_contains_numbered_code_and_groups() -> None:
     assert "decisions" in system
     assert "   2|     return 1" in user
     assert '"group": 1' in user
-
