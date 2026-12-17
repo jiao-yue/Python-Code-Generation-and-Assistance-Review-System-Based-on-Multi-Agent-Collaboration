@@ -1,7 +1,7 @@
 # 多智能体协同审查：架构、职责与状态机形式化
 
 本文档把系统从“功能描述”提升为可复现的架构定义，供论文第 3 章与答辩使用。
-所有符号与 `graph/chat_graph.py`、`services/chat_llm.py`、`services/review_arbiter.py`
+所有符号与 `graph/chat_graph.py`、`services/chat/chat_llm.py`、`services/review/review_arbiter.py`
 的实际实现保持一致；若代码变更，需同步修改本文档与 `docs/requirements-traceability.md`。
 
 ## 1. 总体架构
@@ -129,7 +129,7 @@ i.\text{file} = j.\text{file} \\
 \end{cases}
 \]
 
-其中 \(\mathrm{sim}\) 为字符二元组 Jaccard 相似度（`services/review_arbiter.py`）。
+其中 \(\mathrm{sim}\) 为字符二元组 Jaccard 相似度（`services/review/review_arbiter.py`）。
 冲突组 \(G\) 还需满足：至少来自两个视角，且组内严重度或问题类型不完全一致。
 只有这样的组才进入仲裁；无冲突时**不调用仲裁模型**，额外成本为 0。
 
@@ -197,7 +197,7 @@ G4 关闭仲裁时 \(C \le 1 + 3(n+1)\)；G5 打开仲裁时最多多 1 次/轮�
 - 用 BM25 + 哈希向量 + 查询扩展 + MMR 召回规范条款，而不是做开放域语义搜索。
 
 因此它不能识别“同义改写但字面无重叠”的查询，这是明确的 limitation。若论文需要语义检索
-基线，可将 `services/rag_retriever.py` 的向量后端替换为本地 `sentence-transformers`
+基线，可将 `services/rag/rag_retriever.py` 的向量后端替换为本地 `sentence-transformers`
 （如 `all-MiniLM-L6-v2`），并保持 BM25 与 MMR 不变；替换后必须重新跑 RAG 评估的 20 条标注查询，
 不能沿用当前哈希向量下的 Recall/MRR 数值。
 
@@ -206,20 +206,24 @@ G4 关闭仲裁时 \(C \le 1 + 3(n+1)\)；G5 打开仲裁时最多多 1 次/轮�
 包级依赖方向固定如下，不允许反向引用：
 
 ```text
+main.py ───────────► api
 api ───────────────► graph ───────────────► services ───────────────► models
  │                     │                        │
  └──► services         └──► models              └──► prompts ─────────► models
 evaluation ──────────► graph / services / models
 ```
 
-- `api/server.py` 只做 HTTP/SSE 适配与参数校验，不直接实现审核、修复或实验逻辑；
+- `main.py` 是唯一启动入口（也可用 `uvicorn main:app` 启动），只负责解析参数并运行应用；
+- `main.py` 集中负责应用创建、CORS、静态资源与启动；`api/` 接入层（`routes.py` 路由、`schemas.py` 请求模型、`streaming.py` SSE 工具）
+  只做 HTTP/SSE 适配与参数校验，不直接实现审核、修复或实验逻辑；
 - `graph/chat_graph.py` 负责节点编排与条件边，节点内部调用 `services`；
-- `services` 承载 LLM、工具执行、记忆、附件与仲裁等可复用能力；
+- `services` 按功能分为 `chat/`（模型与对话）、`review/`（审查与静态分析）、`rag/`（检索增强）、
+  `files/`（附件解析与上传）、`runtime/`（工作区与执行）、`export/`（导出）、`maintenance/`（维护清理）；
 - `models` 只放 Pydantic/枚举等纯数据结构，不反向依赖业务服务；
 - `prompts` 只依赖 `models`，避免与 `services` 形成包级循环。
 
 本轮审计用 AST 扫描了所有项目内 `.py` 的包级导入：在把 `LANGUAGE_LABELS` 从
-`services/language_detect.py` 上移到 `models/common.py` 后，**包级循环依赖为 0**。
+`services/chat/language_detect.py` 上移到 `models/common.py` 后，**包级循环依赖为 0**。
 
 需要说明的维护性热点：`graph/chat_graph.py`（约 1100 行）与 `prompts/chat_prompts.py`
 （约 870 行）仍是较大的单文件。当前按“节点/提示词族”组织，测试覆盖完整；若后续继续扩展，

@@ -2,7 +2,7 @@
 
 > 调研时间：2026-11-13
 > 调研方式：GitHub Search API（按 star 排序）检索 `RAG techniques`、`rag from scratch`、`hybrid search RAG`、`code review guidelines` 等关键词，再读取仓库 README、官方文档与代码评审/安全规范原文。
-> 本文记录“参考了什么、落地到哪里、实测效果如何”，对应实现见 `services/rag_retriever.py` 与 `knowledge/`。
+> 本文记录“参考了什么、落地到哪里、实测效果如何”，对应实现见 `services/rag/rag_retriever.py` 与 `knowledge/`。
 
 ## 一、参考案例
 

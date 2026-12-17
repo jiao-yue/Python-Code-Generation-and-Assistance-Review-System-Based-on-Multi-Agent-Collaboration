@@ -142,7 +142,7 @@
 - Ruff/Bandit 各自内联的相对路径逻辑统一收进 `base_runner.relativize()`，
   16 组用例（绝对/相对根、子目录根、文件根、越界路径）与旧逻辑输出逐一相同；
   真实 Ruff/Bandit 运行确认发现项路径仍为 `sub/x.py` 相对口径、严重度不变；
-- `api/server.py` 的 `serialize_chat` 下沉为 `ChatPipelineResult.from_state()`，
+- 原 `api/server.py`（现拆分至 `api/streaming.py` 等模块）的 `serialize_chat` 下沉为 `ChatPipelineResult.from_state()`，
   流式中间态与最终态共用同一序列化口径。
 
 ### 7.3 真实 SSE 增量流式
@@ -173,4 +173,4 @@
 
 - 流式揭示节奏为前端每 24ms 揭示 2 行的展示层 pacing，模型调用本身仍为整段 JSON 返回；
 - 未在多文件项目与 Java/C 链路上重复截图流式中间态（其 partial 口径与单函数一致，由 77 项测试覆盖）；
-- 后端改动需重启服务生效，本轮已用 `python -m api.server` 重启并复核健康检查。
+- 后端改动需重启服务生效，本轮已用 `python main.py` 重启并复核健康检查。
