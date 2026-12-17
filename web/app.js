@@ -4,7 +4,7 @@
    接口：POST /api/conversations 新建即持久化；GET /api/conversations(+id) 读取历史；
          PATCH /api/conversations/{id} 自定义命名；DELETE /api/conversations/{id} 删除并重排编号；
          POST /api/uploads 上传附件并按 MD5 去重，可仅用于对话或导入 RAG；
-         POST /api/chat/generate（代码生成）/ POST /api/chat/review（仅审核），均为 SSE 流式
+         POST /api/chat/auto（对话式入口：按 scope 自动识别聊天/代码生成/代码审核），均为 SSE 流式
    说明：历史项支持悬停重命名与删除，消息编号在删除后重排为连续序号，不引入图片/logo
    展示：对话采用左右布局（用户消息在右、助手输出在左），助手输出仿豆包富文本风格
         （标题、要点列表、代码块、表格、引用），由内置 Markdown 渲染器安全渲染
@@ -20,8 +20,26 @@ let uploading = false;                  // 是否正在上传/解析附件
 let pendingAttachments = [];            // 待发送消息携带的附件（知识库上传不加入）
 let uploadPurpose = "chat";             // chat：当前对话；knowledge：导入 RAG
 let testMode = false;                   // 后端是否处于测试模式（会话编号加 test_ 前缀）
+let authToken = localStorage.getItem("code_review_token") || ""; // 登录 JWT
+let currentUser = null;                 // 当前登录用户资料
+let authMode = "login";                 // 登录页当前标签：login / register
 
 /* ---------------- DOM 引用 ---------------- */
+const authOverlay = document.getElementById("authOverlay");
+const appRoot = document.getElementById("appRoot");
+const authForm = document.getElementById("authForm");
+const authErrorEl = document.getElementById("authError");
+const authSubmitBtn = document.getElementById("authSubmitBtn");
+const authUsername = document.getElementById("authUsername");
+const authDisplayName = document.getElementById("authDisplayName");
+const authEmail = document.getElementById("authEmail");
+const authPassword = document.getElementById("authPassword");
+const authConfirmPassword = document.getElementById("authConfirmPassword");
+const togglePasswordBtn = document.getElementById("togglePasswordBtn");
+const profileModal = document.getElementById("profileModal");
+const profileMsg = document.getElementById("profileMsg");
+const passwordMsg = document.getElementById("passwordMsg");
+
 const messagesEl = document.getElementById("messages");
 const mainInput = document.getElementById("mainInput");
 const testInput = document.getElementById("testInput");
@@ -42,6 +60,139 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => (
     { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
   ));
+}
+
+/* ============================== 登录态与请求头 ============================== */
+function authHeaders(extra) {
+  // 所有业务请求统一附带 Bearer Token；FormData 请求不额外设置 Content-Type
+  const headers = Object.assign({}, extra || {});
+  if (authToken) headers.Authorization = "Bearer " + authToken;
+  return headers;
+}
+
+function setAuthError(message) {
+  authErrorEl.textContent = message || "";
+  authErrorEl.hidden = !message;
+}
+
+function setFormMsg(el, message, kind) {
+  if (!el) return;
+  el.textContent = message || "";
+  el.className = "form-msg" + (kind ? " " + kind : "");
+}
+
+function clearAuthState() {
+  authToken = "";
+  currentUser = null;
+  localStorage.removeItem("code_review_token");
+  conversations = [];
+  currentId = null;
+  editingId = null;
+  busy = false;
+  uploading = false;
+  pendingAttachments = [];
+  if (profileModal) profileModal.hidden = true;
+  if (historyList) historyList.replaceChildren();
+}
+
+function setAuthMode(mode) {
+  authMode = mode === "register" ? "register" : "login";
+  document.querySelectorAll(".auth-tab").forEach((tab) => {
+    tab.classList.toggle("active", tab.dataset.authTab === authMode);
+  });
+  const isRegister = authMode === "register";
+  document.querySelectorAll(".auth-register-only").forEach((el) => {
+    el.hidden = !isRegister;
+  });
+  authSubmitBtn.textContent = isRegister ? "注册并登录" : "登录";
+  authPassword.autocomplete = isRegister ? "new-password" : "current-password";
+  authPassword.placeholder = isRegister ? "至少 6 位" : "请输入密码";
+  setAuthError("");
+}
+
+function showAuth(mode, message) {
+  if (!authOverlay || !appRoot) return;
+  appRoot.hidden = true;
+  authOverlay.hidden = false;
+  setAuthMode(mode || "login");
+  if (message) setAuthError(message);
+  if (!authUsername.value) {
+    authUsername.value = localStorage.getItem("code_review_last_username") || "";
+  }
+  setTimeout(() => authUsername.focus(), 0);
+}
+
+function handleUnauthorized(message) {
+  clearAuthState();
+  showAuth("login", message || "登录已过期，请重新登录");
+}
+
+function renderCurrentUser() {
+  if (!currentUser) return;
+  const name = currentUser.display_name || currentUser.username || "用户";
+  document.getElementById("userDisplayName").textContent = name;
+  document.getElementById("userHandle").textContent = "@" + (currentUser.username || "");
+  document.getElementById("userAvatar").textContent = Array.from(name.trim())[0] || "我";
+}
+
+async function handleAuthSubmit(event) {
+  event.preventDefault();
+  const username = authUsername.value.trim();
+  const password = authPassword.value;
+  if (!username) { setAuthError("请输入用户名"); authUsername.focus(); return; }
+  if (!password) { setAuthError("请输入密码"); authPassword.focus(); return; }
+  if (authMode === "register") {
+    if (username.length < 3) { setAuthError("用户名至少需要 3 位"); authUsername.focus(); return; }
+    if (password.length < 6) { setAuthError("密码至少需要 6 位"); authPassword.focus(); return; }
+    if (password !== authConfirmPassword.value) {
+      setAuthError("两次输入的密码不一致");
+      authConfirmPassword.focus();
+      return;
+    }
+  }
+
+  const originalText = authSubmitBtn.textContent;
+  authSubmitBtn.disabled = true;
+  authSubmitBtn.textContent = authMode === "register" ? "正在注册…" : "正在登录…";
+  setAuthError("");
+  try {
+    const endpoint = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
+    const payload = authMode === "register"
+      ? {
+        username,
+        password,
+        display_name: authDisplayName.value.trim(),
+        email: authEmail.value.trim(),
+      }
+      : { username, password };
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(body.detail || (response.status === 401 ? "用户名或密码错误" : `请求失败（${response.status}）`));
+    }
+    authToken = body.access_token;
+    currentUser = body.user;
+    localStorage.setItem("code_review_token", authToken);
+    localStorage.setItem("code_review_last_username", currentUser.username || username);
+    authPassword.value = "";
+    authConfirmPassword.value = "";
+    await enterApp();
+  } catch (error) {
+    setAuthError(error.message || "登录失败，请重试");
+  } finally {
+    authSubmitBtn.disabled = false;
+    authSubmitBtn.textContent = originalText;
+  }
+}
+
+function logout(message) {
+  clearAuthState();
+  if (authForm) authForm.reset();
+  showAuth("login", message || "");
 }
 
 /* ============================== 附件上传 ============================== */
@@ -95,7 +246,15 @@ async function uploadFiles(files, purpose) {
   files.forEach((file) => form.append("files", file, file.name));
   form.append("import_to_knowledge", purpose === "knowledge" ? "true" : "false");
   try {
-    const response = await fetch("/api/uploads", { method: "POST", body: form });
+    const response = await fetch("/api/uploads", {
+      method: "POST",
+      headers: authHeaders(),
+      body: form,
+    });
+    if (response.status === 401) {
+      handleUnauthorized();
+      throw new Error("登录已过期，请重新登录");
+    }
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body.detail || `上传失败（${response.status}）`);
 
@@ -142,16 +301,22 @@ function current() {
   return conversations.find((c) => c.id === currentId) || null;
 }
 
+/* 历史会话可能残留旧的 chat 模式，统一归并到代码生成入口 */
+function normalizeMode(mode) {
+  return mode === "review" ? "review" : "generate";
+}
+
 function newId() {
   return (testMode ? "test_" : "c_") + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
 }
 
 /* ============================== 会话管理 ============================== */
 async function newConversation(mode) {
-  const m = mode || document.querySelector(".mode-btn.active")?.dataset.mode || "generate";
+  const m = normalizeMode(mode || document.querySelector(".mode-btn.active")?.dataset.mode || "generate");
+  const titles = { generate: "新的代码生成", review: "新的代码审核" };
   const conv = {
     id: newId(),
-    title: m === "generate" ? "新的代码生成" : "新的代码审核",
+    title: titles[m] || "新的代码生成",
     mode: m,
     messages: [],
     loaded: true,
@@ -188,7 +353,7 @@ async function selectConversation(id) {
   if (!conv.loaded) {
     try {
       const full = await fetchJson("/api/conversations/" + encodeURIComponent(id));
-      conv.mode = full.mode;
+      conv.mode = normalizeMode(full.mode);
       conv.title = full.title;
       conv.messages = full.messages || [];
       conv.loaded = true;
@@ -202,27 +367,29 @@ async function selectConversation(id) {
 }
 
 async function setMode(mode) {
+  const m = normalizeMode(mode);
   const conv = current();
-  if (conv && conv.mode !== mode) {
-    await newConversation(mode);        // 切换模式即开新会话
+  if (conv && conv.mode !== m) {
+    await newConversation(m);        // 切换模式即开新会话
   } else {
-    setModeUI(mode);
+    setModeUI(m);
   }
 }
 
 function setModeUI(mode) {
+  const m = normalizeMode(mode);
   document.querySelectorAll(".mode-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.mode === mode);
+    b.classList.toggle("active", b.dataset.mode === m);
   });
-  if (mode === "review") {
+  if (m === "review") {
     chatTitle.textContent = "只审核代码";
-    headerSub.textContent = "粘贴代码或添加代码附件，智能体只做审核与测试，不生成代码";
-    mainInput.placeholder = "粘贴需要审核的 Python 代码，或直接添加代码附件…";
+    headerSub.textContent = "可以直接和智能体对话提问，也可以粘贴代码：系统只做审核与测试，不生成代码";
+    mainInput.placeholder = "聊天提问，或粘贴需要审核的 Python 代码 / 添加代码附件…";
     testExtra.style.display = "";
   } else {
     chatTitle.textContent = "代码生成";
-    headerSub.textContent = "描述需求或添加需求附件；信息不足时先提问，再生成、审核、测试";
-    mainInput.placeholder = "输入需求，或添加 Word、Excel、PDF、图片等需求附件…";
+    headerSub.textContent = "可以直接和智能体对话提问，也可以描述需求：系统会自动识别聊天、生成与审核";
+    mainInput.placeholder = "聊天提问，或输入需求 / 粘贴代码…";
     testExtra.style.display = "none";
   }
 }
@@ -244,7 +411,7 @@ async function send() {
     return;
   }
 
-  const mode = conv.mode;
+  const mode = normalizeMode(conv.mode);
   const testCode = testInput.value.trim();
   // 发送前还没有任何消息，说明是这个会话的第一轮
   const isFirstTurn = conv.messages.length === 0;
@@ -254,14 +421,14 @@ async function send() {
 
   // 1) 追加用户消息；附件只显示文件名，正文由后端按 ID 读取。
   const userText = mode === "review"
-    ? (testCode ? "审核一段代码（含测试）" : "审核一段代码")
-    : (text || "根据附件内容实现需求");
+    ? (text || (testCode ? "审核一段代码（含测试）" : (attachments.length ? "审核附件中的代码" : "审核一段代码")))
+    : (text || (attachments.length ? "根据附件内容实现需求" : "根据附件内容回答"));
   conv.messages.push({ role: "user", kind: "text", text: userText + attachmentNote });
   // 2) 追加加载占位，label 会随阶段事件实时更新
   const loadingMsg = {
     role: "assistant",
     kind: "loading",
-    label: mode === "review" ? "正在审核代码…" : "正在确认需求…",
+    label: mode === "review" ? "正在理解你的输入…" : "正在理解你的需求…",
   };
   conv.messages.push(loadingMsg);
   mainInput.value = "";
@@ -276,15 +443,29 @@ async function send() {
   try {
     // 第一轮且用户未手动命名时自动给标题；之后保持不变，不覆盖自定义标题
     if (isFirstTurn && !conv.customTitle) {
+      const shortText = text && !text.includes("\n") && text.length <= 20 ? text.slice(0, 18) : "";
       conv.title = mode === "review"
-        ? "代码审核"
-        : (text.slice(0, 18) || attachments[0].filename.slice(0, 18));
+        ? (shortText || (testCode || attachments.length ? "代码审核" : "新的代码审核"))
+        : (text.slice(0, 18) || (attachments[0] ? attachments[0].filename.slice(0, 18) : "新的代码生成"));
     }
-    const url = mode === "generate" ? "/api/chat/generate" : "/api/chat/review";
+    const url = "/api/chat/auto";
     const attachmentIds = attachments.map((item) => item.id);
-    const body = mode === "generate"
-      ? { requirement: text, conversation_id: conv.id, title: conv.title, attachment_ids: attachmentIds }
-      : { code: text, test_code: testCode, conversation_id: conv.id, title: conv.title, attachment_ids: attachmentIds };
+    const body = mode === "review"
+      ? {
+        requirement: text,
+        test_code: testCode,
+        conversation_id: conv.id,
+        title: conv.title,
+        attachment_ids: attachmentIds,
+        scope: "review",
+      }
+      : {
+        requirement: text,
+        conversation_id: conv.id,
+        title: conv.title,
+        attachment_ids: attachmentIds,
+        scope: "generate",
+      };
 
     await streamSSE(url, body, (event) => applyStreamEvent(event, conv, loadingMsg));
   } catch (err) {
@@ -297,21 +478,31 @@ async function send() {
   }
 }
 
-/* 读取普通 JSON（用于历史接口） */
-async function fetchJson(url) {
-  const r = await fetch(url);
+/* 读取普通 JSON（用于历史接口、健康检查与当前用户资料） */
+async function fetchJson(url, options) {
+  const opts = Object.assign({}, options || {});
+  opts.headers = authHeaders(opts.headers);
+  const r = await fetch(url, opts);
+  if (r.status === 401) {
+    handleUnauthorized();
+    throw new Error("登录已过期，请重新登录");
+  }
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(body.detail || "请求失败（" + r.status + "）");
   return body;
 }
 
-/* 通用带方法的 JSON 请求（用于重命名 PATCH、删除 DELETE） */
+/* 通用带方法的 JSON 请求（用于重命名、删除、资料修改、修改密码） */
 async function apiCall(url, method, payload) {
   const r = await fetch(url, {
     method,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: payload === undefined ? undefined : JSON.stringify(payload),
   });
+  if (r.status === 401) {
+    handleUnauthorized();
+    throw new Error("登录已过期，请重新登录");
+  }
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(body.detail || "请求失败（" + r.status + "）");
   return body;
@@ -442,9 +633,13 @@ function bindQuestionCards() {
 async function streamSSE(url, body, onEvent) {
   const r = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(body),
   });
+  if (r.status === 401) {
+    handleUnauthorized();
+    throw new Error("登录已过期，请重新登录");
+  }
   if (!r.ok) {
     const errBody = await r.json().catch(() => ({}));
     throw new Error(errBody.detail || "请求失败（" + r.status + "）");
@@ -633,7 +828,7 @@ function renderMessages() {
       messagesEl.appendChild(row(questionCard(m, index, conv.messages.length), "assistant"));
     } else if (m.kind === "streaming") {
       // 流式输出：已接收内容逐行揭示，末尾光标 + 当前阶段文案
-      const shown = streamMarkdown(m).split("\n").slice(0, m.revealed || 0).join("\n");
+      const shown = streamMarkdown(m, conv.mode).split("\n").slice(0, m.revealed || 0).join("\n");
       messagesEl.appendChild(row(
         `<div class="md-bubble"><div class="md md-stream">${mdToHtml(shown)}</div>` +
         (m.label ? `<div class="loading-card"><span class="spinner"></span>${esc(m.label)}</div>` : "") +
@@ -642,7 +837,7 @@ function renderMessages() {
       ));
     } else {
       // 最终结果：仿豆包富文本答案（需求/代码/审核/测试分节展示）
-      messagesEl.appendChild(row(renderResult(m.data), "assistant"));
+      messagesEl.appendChild(row(renderResult(m.data, conv.mode), "assistant"));
     }
   });
   bindQuestionCards();
@@ -654,8 +849,8 @@ function renderMessages() {
 let revealTimer = null;
 
 /* 流式消息的目标文档：收尾前用增量 payload，收尾后用最终结果 */
-function streamMarkdown(m) {
-  return resultToMarkdown(m.finalData || m.data);
+function streamMarkdown(m, uiMode) {
+  return resultToMarkdown(m.finalData || m.data, uiMode);
 }
 
 function startReveal() {
@@ -668,7 +863,7 @@ function tickReveal() {
   conversations.forEach((conv) => {
     conv.messages.forEach((m) => {
       if (m.kind !== "streaming") return;
-      const lines = streamMarkdown(m).split("\n");
+      const lines = streamMarkdown(m, conv.mode).split("\n");
       if (m.revealed < lines.length) {
         // 每 tick 揭示 2 行：代码块逐行生长，与豆包流式输出观感一致
         m.revealed = Math.min(lines.length, m.revealed + 2);
@@ -819,26 +1014,28 @@ function mdToHtml(md) {
 }
 
 function buildWelcome() {
-  const mode = (current() && current().mode) || "generate";
+  const mode = normalizeMode((current() && current().mode) || "generate");
   const div = document.createElement("div");
   div.className = "welcome";
   const genCards = [
+    "你好，你能做什么？",
     "写一个函数，对字符串列表去重并按字典序排序",
     "用 HTML 做一个购物网页，包含商品列表、搜索和购物车",
-    "用 Java 做一个控制台学生管理系统项目",
-    "用 C 语言做一个命令行计算器项目",
+    "帮我看看这段代码有什么问题：\ndef first(items):\n    return items[0]",
   ];
   const reviewCards = [
+    "你好，你能做什么？",
     "def add(a, b):\n    return a + b",
     "def first(items):\n    return items[0]",
     "def run(cmd):\n    return eval(cmd)",
   ];
   const cards = mode === "review" ? reviewCards : genCards;
+  const desc = mode === "review"
+    ? "可以直接和智能体聊天提问，也可以粘贴已有代码：系统只做审核与测试，不生成代码"
+    : "可以直接和智能体聊天提问，也可以描述需求：系统会自动识别聊天、代码生成与代码审核";
   div.innerHTML = `
     <h2>多智能体多语言代码生成与辅助审查</h2>
-    <p>${mode === "review"
-      ? "粘贴已有代码，系统只做静态审核与测试，不生成代码"
-      : "输入需求，自动识别 Python / Java / C / HTML，生成单文件或多文件项目并完成审核与检查"}</p>
+    <p>${desc}</p>
     <div class="suggestions">
       ${cards.map((c) => `<button class="sug-card">${esc(c)}</button>`).join("")}
     </div>`;
@@ -951,11 +1148,22 @@ function pytestMarkdown(p, language) {
 }
 
 /* 完整结果 → 仿豆包答案文档：状态开头，需求/代码/审核/测试分节展开 */
-function resultToMarkdown(d) {
+function resultToMarkdown(d, uiMode) {
   const md = [];
-  const isReview = d.mode === "review";
+  // 对话式入口下，d.intent 才是真实意图（chat / generate / review）；
+  // 显式模式的意图与 mode 相同。
+  const effMode = d.mode === "chat" ? (d.intent || "chat") : d.mode;
+  if (effMode === "chat") {
+    // 普通聊天：只展示聊天的文字回复；流式中间态还没生成回复时返回空串
+    return d.chat_reply || "";
+  }
+  const isReview = effMode === "review";
   const ok = d.status === "COMPLETED";
   const running = d.status === "RUNNING";
+  const ui = normalizeMode(uiMode || "generate");
+  if (d.mode === "chat" && effMode !== ui) {
+    md.push(`> 🔎 自动识别为：${isReview ? "代码审核需求" : "代码生成需求"}，已进入对应流程`, "");
+  }
   const head = running
     ? (isReview ? "审核中" : "生成中")
     : (isReview ? "审核完成" : (ok ? "生成完成" : "已保留最优版本"));
@@ -1020,12 +1228,17 @@ function resultToMarkdown(d) {
   return md.join("\n");
 }
 
-function renderResult(d) {
+function renderResult(d, uiMode) {
+  const effMode = d.mode === "chat" ? (d.intent || "chat") : d.mode;
+  if (effMode === "chat") {
+    // 普通聊天回复：纯文字气泡，不显示结果 ZIP 导出按钮
+    return `<div class="md-bubble"><div class="md">${mdToHtml(resultToMarkdown(d, uiMode))}</div></div>`;
+  }
   // 仿豆包答案：富文本分节展示；保留“导出结果 ZIP”按钮，导出能力不受影响
   return `
   <div class="md-bubble">
     <div class="result-actions"><button class="export-btn" type="button">导出结果 ZIP</button></div>
-    <div class="md">${mdToHtml(resultToMarkdown(d))}</div>
+    <div class="md">${mdToHtml(resultToMarkdown(d, uiMode))}</div>
   </div>`;
 }
 
@@ -1040,8 +1253,13 @@ function bindExportButtons() {
       btn.textContent = "正在打包…";
       try {
         const response = await fetch(
-          `/api/conversations/${encodeURIComponent(conversation.id)}/export?format=zip&scope=latest`
+          `/api/conversations/${encodeURIComponent(conversation.id)}/export?format=zip&scope=latest`,
+          { headers: authHeaders() }
         );
+        if (response.status === 401) {
+          handleUnauthorized();
+          throw new Error("登录已过期，请重新登录");
+        }
         if (!response.ok) {
           const detail = await response.json().catch(() => ({}));
           throw new Error(detail.detail || `导出失败（HTTP ${response.status}）`);
@@ -1126,9 +1344,84 @@ async function checkHealth() {
   }
 }
 
-/* ============================== 启动 ============================== */
-async function bootstrap() {
+/* ============================== 账户设置 ============================== */
+function openProfile() {
+  if (!currentUser) return;
+  document.getElementById("profileUsername").value = currentUser.username || "";
+  document.getElementById("profileDisplayName").value = currentUser.display_name || "";
+  document.getElementById("profileEmail").value = currentUser.email || "";
+  document.getElementById("oldPassword").value = "";
+  document.getElementById("newPassword").value = "";
+  document.getElementById("confirmNewPassword").value = "";
+  setFormMsg(profileMsg, "", "");
+  setFormMsg(passwordMsg, "", "");
+  profileModal.hidden = false;
+  document.getElementById("profileDisplayName").focus();
+}
+
+function closeProfile() {
+  profileModal.hidden = true;
+}
+
+async function saveProfile() {
+  const button = document.getElementById("saveProfileBtn");
+  button.disabled = true;
+  setFormMsg(profileMsg, "正在保存…", "");
+  try {
+    const updated = await apiCall("/api/auth/me", "PATCH", {
+      display_name: document.getElementById("profileDisplayName").value.trim(),
+      email: document.getElementById("profileEmail").value.trim(),
+    });
+    currentUser = updated;
+    renderCurrentUser();
+    setFormMsg(profileMsg, "资料已保存", "success");
+  } catch (error) {
+    setFormMsg(profileMsg, error.message || "保存失败", "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function changePassword() {
+  const oldPassword = document.getElementById("oldPassword").value;
+  const newPassword = document.getElementById("newPassword").value;
+  const confirmPassword = document.getElementById("confirmNewPassword").value;
+  if (!oldPassword) { setFormMsg(passwordMsg, "请输入当前密码", "error"); return; }
+  if (newPassword.length < 6) { setFormMsg(passwordMsg, "新密码至少需要 6 位", "error"); return; }
+  if (newPassword !== confirmPassword) {
+    setFormMsg(passwordMsg, "两次输入的新密码不一致", "error");
+    return;
+  }
+  const button = document.getElementById("changePasswordBtn");
+  button.disabled = true;
+  setFormMsg(passwordMsg, "正在修改…", "");
+  try {
+    const result = await apiCall("/api/auth/password", "PUT", {
+      old_password: oldPassword,
+      new_password: newPassword,
+    });
+    document.getElementById("oldPassword").value = "";
+    document.getElementById("newPassword").value = "";
+    document.getElementById("confirmNewPassword").value = "";
+    setFormMsg(passwordMsg, result.message || "密码修改成功", "success");
+  } catch (error) {
+    setFormMsg(passwordMsg, error.message || "修改失败", "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/* ============================== 登录后进入主界面 ============================== */
+async function enterApp() {
+  if (!authOverlay || !appRoot) return;
+  authOverlay.hidden = true;
+  appRoot.hidden = false;
+  renderCurrentUser();
+  busy = false;
+  uploading = false;
+  clearPendingAttachments();
   setModeUI("generate");
+
   // 先读取测试模式标记，确保首个会话编号也使用正确前缀
   await checkHealth();
   try {
@@ -1136,10 +1429,12 @@ async function bootstrap() {
     conversations = (body.conversations || []).map((c) => ({
       ...c, loaded: false, messages: [], persisted: true, customTitle: false,
     }));
-  } catch {
+  } catch (error) {
+    if (!authToken) return; // 401 时 handleUnauthorized 已切回登录页
     conversations = [];
   }
 
+  if (!authToken) return;
   if (conversations.length === 0) {
     await newConversation("generate");
   } else {
@@ -1148,4 +1443,45 @@ async function bootstrap() {
   }
 }
 
-bootstrap();
+/* ============================== 启动：恢复登录态或显示登录页 ============================== */
+async function initApp() {
+  if (!authToken) {
+    showAuth("login");
+    return;
+  }
+  try {
+    currentUser = await fetchJson("/api/auth/me");
+    await enterApp();
+  } catch (error) {
+    if (!authToken) return; // 401 已由 handleUnauthorized 处理
+    clearAuthState();
+    showAuth("login", "无法验证登录状态：" + (error.message || "请重新登录"));
+  }
+}
+
+/* ============================== 登录 / 注册事件绑定 ============================== */
+authForm.addEventListener("submit", handleAuthSubmit);
+document.querySelectorAll(".auth-tab").forEach((tab) => {
+  tab.addEventListener("click", () => setAuthMode(tab.dataset.authTab));
+});
+togglePasswordBtn.onclick = () => {
+  const showing = authPassword.type === "text";
+  authPassword.type = showing ? "password" : "text";
+  togglePasswordBtn.textContent = showing ? "显示" : "隐藏";
+};
+document.getElementById("profileBtn").onclick = openProfile;
+document.getElementById("logoutBtn").onclick = () => {
+  if (busy && !window.confirm("当前对话仍在生成中，确定退出登录吗？")) return;
+  logout();
+};
+document.getElementById("closeProfileBtn").onclick = closeProfile;
+document.getElementById("saveProfileBtn").onclick = saveProfile;
+document.getElementById("changePasswordBtn").onclick = changePassword;
+profileModal.addEventListener("click", (event) => {
+  if (event.target === profileModal) closeProfile();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !profileModal.hidden) closeProfile();
+});
+
+initApp();
