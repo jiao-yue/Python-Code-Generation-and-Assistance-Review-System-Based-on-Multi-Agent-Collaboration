@@ -96,7 +96,7 @@ def test_g3_collects_static_and_pytest_items() -> None:
 def test_g4_uses_production_graph(monkeypatch) -> None:
     """G4 走主图：需求/测试注入后应完成生成→审核→测试→修复闭环。"""
     from graph import chat_graph
-    from services.chat_llm import ChatLLMService
+    from services.chat.chat_llm import ChatLLMService
 
     class GraphFakeLLM:
         offline = False
@@ -278,4 +278,3 @@ def test_merge_results_excludes_external_failures(tmp_path) -> None:
     assert len(runs) == 1
     assert runs[0].task_id == "a"
     assert runs[0].pass_at_1_after == 1.0
-

@@ -10,16 +10,16 @@ import pytest
 
 from config import settings
 from models.chat_schemas import ConfirmedRequirement, ProjectFile
-from services.chat_llm import ChatLLMService
-from services.chat_workspace import ChatWorkspace
-from services.export_service import build_conversation_export
-from services.language_detect import (
+from services.chat.chat_llm import ChatLLMService
+from services.chat.language_detect import (
     detect_file_hints,
     detect_language,
     detect_project_type,
     normalize_language,
 )
-from services.project_runner import ProjectRunner, resolve_tool
+from services.export.export_service import build_conversation_export
+from services.runtime.chat_workspace import ChatWorkspace
+from services.runtime.project_runner import ProjectRunner, resolve_tool
 
 
 @pytest.fixture()
