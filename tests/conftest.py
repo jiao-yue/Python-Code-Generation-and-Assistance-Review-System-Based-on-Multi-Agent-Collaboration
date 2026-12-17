@@ -1,16 +1,41 @@
-"""pytest 收尾钩子：每轮测试结束后清理 test_ 前缀的测试数据。
+"""pytest 公共夹具与收尾钩子。
 
-测试本身全程离线运行，不会写 MySQL；该钩子用于兜底清理集成测试或
-真实验证脚本留下的测试记录。数据库不可用时只打印提示，不让测试失败。
+- 业务接口已启用 JWT 鉴权：`client` 夹具用 FastAPI dependency_overrides
+  注入一个固定的测试用户，避免每个接口测试都去数据库注册账号；
+  `tests/test_auth.py` 不使用该夹具，直接验证真实的注册/登录/JWT 流程。
+- 每轮测试结束后清理 test_ 前缀的测试数据（含测试用户）。
 """
 
 from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+TEST_USER = {
+    "id": 900001,
+    "username": "test_fixture_user",
+    "display_name": "测试用户",
+    "email": "",
+}
+
+
+@pytest.fixture
+def client():
+    """已登录测试用户的 TestClient（跳过真实用户表查询，业务接口照常执行）。"""
+    from api.auth import get_current_user
+    from main import app
+
+    app.dependency_overrides[get_current_user] = lambda: dict(TEST_USER)
+    try:
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 def pytest_sessionfinish(session, exitstatus) -> None:
     """整个测试会话结束时执行一次，只删除明确带 test_ 前缀的记录。"""
     try:
-        from services.test_data_cleanup import cleanup_test_data
+        from services.maintenance.test_data_cleanup import cleanup_test_data
 
         result = cleanup_test_data()
         if any(result.values()):

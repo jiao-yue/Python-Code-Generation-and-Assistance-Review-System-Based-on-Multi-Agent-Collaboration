@@ -7,9 +7,8 @@ import json
 import zipfile
 
 import pytest
-from fastapi.testclient import TestClient
 
-from services.export_service import ExportError, build_conversation_export
+from services.export.export_service import ExportError, build_conversation_export
 
 
 def _conversation() -> dict:
@@ -104,11 +103,12 @@ def test_export_without_result_raises() -> None:
         build_conversation_export({"id": "x", "messages": []}, scope="latest")
 
 
-def test_export_endpoint_returns_zip(monkeypatch) -> None:
-    from api import server
+def test_export_endpoint_returns_zip(monkeypatch, client) -> None:
+    from services.chat.chat_memory import chat_memory
 
-    monkeypatch.setattr(server.chat_memory, "get_conversation", lambda _id: _conversation())
-    client = TestClient(server.app)
+    monkeypatch.setattr(
+        chat_memory, "get_conversation", lambda _id, **_kwargs: _conversation()
+    )
     response = client.get("/api/conversations/conv-123/export?format=zip&scope=latest")
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/zip"
@@ -117,10 +117,11 @@ def test_export_endpoint_returns_zip(monkeypatch) -> None:
         assert "manifest.json" in zf.namelist()
 
 
-def test_export_endpoint_rejects_bad_scope(monkeypatch) -> None:
-    from api import server
+def test_export_endpoint_rejects_bad_scope(monkeypatch, client) -> None:
+    from services.chat.chat_memory import chat_memory
 
-    monkeypatch.setattr(server.chat_memory, "get_conversation", lambda _id: _conversation())
-    client = TestClient(server.app)
+    monkeypatch.setattr(
+        chat_memory, "get_conversation", lambda _id, **_kwargs: _conversation()
+    )
     response = client.get("/api/conversations/conv-123/export?scope=bad")
     assert response.status_code == 400
