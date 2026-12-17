@@ -6,8 +6,9 @@
 2. 大模型与数据库：敏感信息（API Key、数据库口令）从项目根目录的 .env 读取，
    不在代码里硬编码。
 
-当未配置大模型 Key 或显式开启 FORCE_MOCK 时，系统会自动进入离线模式，
-用确定性兜底逻辑跑通整条链路，保证在没有网络时也能演示与测试。
+当未配置可用的大模型 Key 时，系统会自动回退到本地 Ollama（无需 API Key）；
+显式开启 FORCE_MOCK 或设置 LLM_PROVIDER=mock 时进入离线模式，用确定性兜底逻辑
+跑通整条链路，保证在没有网络时也能演示与测试。
 """
 
 from __future__ import annotations
@@ -28,6 +29,9 @@ STORAGE_DIR: Path = BASE_DIR / "storage"
 GENERATED_DIR: Path = STORAGE_DIR / "generated"  # 每次运行的独立 Python 工程
 LOGS_DIR: Path = STORAGE_DIR / "logs"
 RESULTS_DIR: Path = STORAGE_DIR / "results"
+
+# 前端静态资源目录（由 FastAPI 托管 web/index.html、app.js、styles.css）
+WEB_DIR: Path = BASE_DIR / "web"
 
 # 审核知识库（随代码提交）与向量索引（运行期产物，自动重建）
 KNOWLEDGE_DIR: Path = BASE_DIR / "knowledge"
@@ -79,23 +83,56 @@ OLLAMA_KEEP_ALIVE: str = os.getenv("OLLAMA_KEEP_ALIVE", "30m")  # 生成完继�
 FORCE_MOCK: bool = os.getenv("FORCE_MOCK", "0") == "1"
 
 
-def get_llm_endpoint() -> tuple[str, str, str]:
-    """返回当前选用模型的 (api_key, base_url, model)。
+def get_ollama_endpoint() -> tuple[str, str, str, str]:
+    """返回本地 Ollama 的生效配置 (provider, api_key, base_url, model)。"""
+    return (
+        "ollama",
+        OLLAMA_API_KEY.strip(),
+        OLLAMA_BASE_URL.strip() or "http://127.0.0.1:11434",
+        OLLAMA_MODEL.strip() or "qwen3.5:4b",
+    )
 
-    - ``ollama``：本机原生接口，不需要 Key；
-    - ``doubao``：配置了方舟 Key 时走方舟；
-    - ``mock``：显式离线，返回空 Key，交给内置兜底逻辑；
-    - 其余情况默认走 DeepSeek。
+
+def resolve_llm_provider() -> tuple[str, str, str, str]:
+    """解析实际生效的模型提供方，返回 (provider, api_key, base_url, model)。
+
+    选择规则：
+    1. ``FORCE_MOCK=1`` 或 ``LLM_PROVIDER=mock``：显式使用离线 Mock；
+    2. ``LLM_PROVIDER=ollama``：显式使用本地 Ollama；
+    3. 云端提供方（deepseek / doubao）必须配置对应的非空 API Key 才可用；
+       未配置 Key、Key 为空白或 provider 非法时，自动回退到本地 Ollama，
+       不再退回 Mock，保证没有云端模型配置也能直接使用本地模型。
     """
-    if LLM_PROVIDER == "ollama":
+    if FORCE_MOCK:
+        return "mock", "", "", LLM_MODEL
+    provider = (LLM_PROVIDER or "").strip().lower()
+    if provider == "mock":
+        return "mock", "", "", LLM_MODEL
+    if provider == "ollama":
         # Key 只用于可选鉴权；为空也保持“在线”，由本地服务提供模型。
-        return OLLAMA_API_KEY, OLLAMA_BASE_URL, OLLAMA_MODEL
-    if LLM_PROVIDER == "mock":
-        return "", "", LLM_MODEL
-    if LLM_PROVIDER == "doubao" and DOUBAO_API_KEY:
-        model = DOUBAO_ENDPOINT_ID or "deepseek-v4-pro-ga-260813"
-        return DOUBAO_API_KEY, DOUBAO_BASE_URL, model
-    return DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL, LLM_MODEL
+        return get_ollama_endpoint()
+    if provider == "doubao":
+        api_key = DOUBAO_API_KEY.strip()
+        if api_key:
+            model = DOUBAO_ENDPOINT_ID.strip() or "deepseek-v4-pro-ga-260813"
+            return "doubao", api_key, DOUBAO_BASE_URL.strip(), model
+        return get_ollama_endpoint()
+    if provider in ("deepseek", ""):
+        api_key = DEEPSEEK_API_KEY.strip()
+        if api_key:
+            return "deepseek", api_key, DEEPSEEK_BASE_URL.strip(), LLM_MODEL
+        return get_ollama_endpoint()
+    # 未知 provider 同样回退本地 Ollama，避免静默落到 Mock 或错误云端地址。
+    return get_ollama_endpoint()
+
+
+def get_llm_endpoint() -> tuple[str, str, str]:
+    """兼容旧调用：返回当前生效模型的 (api_key, base_url, model)。
+
+    未配置可用云端模型时自动返回本地 Ollama 配置，详见 ``resolve_llm_provider``。
+    """
+    _provider, api_key, base_url, model = resolve_llm_provider()
+    return api_key, base_url, model
 
 
 # ---------------------------------------------------------------------------
@@ -112,6 +149,43 @@ DB_CHARSET: str = "utf8mb4"
 # 测试模式：开启后，服务自动生成的会话编号带 test_ 前缀。
 # 测试结束时只清理这个前缀的会话，普通用户会话不受影响。
 TEST_MODE: bool = os.getenv("TEST_MODE", "0") == "1"
+
+
+# ---------------------------------------------------------------------------
+# 用户登录与 JWT 鉴权配置（用户、会话归属均持久化到 MySQL）
+# ---------------------------------------------------------------------------
+# 生产环境务必在 .env 中设置随机长密钥（例如 `openssl rand -hex 32`），
+# 不要沿用开发期默认值；修改密钥会使已签发的旧 Token 全部失效。
+JWT_SECRET_KEY: str = os.getenv(
+    "JWT_SECRET_KEY", "dev-only-change-me-code-review-secret-2026"
+)
+JWT_ALGORITHM: str = os.getenv("JWT_ALGORITHM", "HS256")
+# Token 默认有效期 7 天（分钟）；登录后前端自动携带 Bearer Token。
+JWT_EXPIRE_MINUTES: int = int(os.getenv("JWT_EXPIRE_MINUTES", str(7 * 24 * 60)))
+
+
+# ---------------------------------------------------------------------------
+# FastAPI 跨域（CORS）配置
+# ---------------------------------------------------------------------------
+# 允许跨域访问的前端来源，逗号分隔；默认 * 表示不限制（本地开发/演示方便）。
+# 生产部署建议改成明确域名，例如：CORS_ORIGINS=https://your.domain,http://127.0.0.1:5173
+CORS_ORIGINS: list[str] = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "*").split(",")
+    if origin.strip()
+] or ["*"]
+# 是否允许浏览器携带 Cookie 等凭证；仅在 CORS_ORIGINS 不是 * 时生效。
+# 浏览器规范不允许“通配来源 + 携带凭证”同时出现，代码里会做兜底降级。
+CORS_ALLOW_CREDENTIALS: bool = os.getenv("CORS_ALLOW_CREDENTIALS", "0") == "1"
+# 允许的请求方法与请求头，逗号分隔；默认 * 表示放行所有方法与请求头。
+CORS_ALLOW_METHODS: list[str] = [
+    item.strip() for item in os.getenv("CORS_ALLOW_METHODS", "*").split(",") if item.strip()
+] or ["*"]
+CORS_ALLOW_HEADERS: list[str] = [
+    item.strip() for item in os.getenv("CORS_ALLOW_HEADERS", "*").split(",") if item.strip()
+] or ["*"]
+# 浏览器缓存预检（OPTIONS）结果的时间（秒）。
+CORS_MAX_AGE: int = int(os.getenv("CORS_MAX_AGE", "600"))
 
 
 # ---------------------------------------------------------------------------
