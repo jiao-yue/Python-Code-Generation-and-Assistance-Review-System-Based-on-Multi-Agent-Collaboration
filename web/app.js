@@ -1,10 +1,8 @@
 /* ==========================================================================
    豆包式聊天前端逻辑
    状态：新建对话即落库（刷新不丢失），会话与每轮结果由后端持久化（MySQL）
-   接口：POST /api/conversations 新建即持久化；GET /api/conversations(+id) 读取历史；
-         PATCH /api/conversations/{id} 自定义命名；DELETE /api/conversations/{id} 删除并重排编号；
-         POST /api/uploads 上传附件并按 MD5 去重，可仅用于对话或导入 RAG；
-         POST /api/chat/auto（对话式入口：按 scope 自动识别聊天/代码生成/代码审核），均为 SSE 流式
+   接口：所有 FastAPI 请求统一经 web/api.js 的 ApiClient 模块发起
+         （auth / system / conversations / uploads / chat 分组封装，含 JWT、401 与 SSE）
    说明：历史项支持悬停重命名与删除，消息编号在删除后重排为连续序号，不引入图片/logo
    展示：对话采用左右布局（用户消息在右、助手输出在左），助手输出仿豆包富文本风格
         （标题、要点列表、代码块、表格、引用），由内置 Markdown 渲染器安全渲染
@@ -63,13 +61,6 @@ function esc(s) {
 }
 
 /* ============================== 登录态与请求头 ============================== */
-function authHeaders(extra) {
-  // 所有业务请求统一附带 Bearer Token；FormData 请求不额外设置 Content-Type
-  const headers = Object.assign({}, extra || {});
-  if (authToken) headers.Authorization = "Bearer " + authToken;
-  return headers;
-}
-
 function setAuthError(message) {
   authErrorEl.textContent = message || "";
   authErrorEl.hidden = !message;
@@ -127,6 +118,12 @@ function handleUnauthorized(message) {
   showAuth("login", message || "登录已过期，请重新登录");
 }
 
+/* 把登录态读取与 401 处理注入统一 API 客户端（web/api.js） */
+ApiClient.configure({
+  getToken: () => authToken,
+  onUnauthorized: () => handleUnauthorized(),
+});
+
 function renderCurrentUser() {
   if (!currentUser) return;
   const name = currentUser.display_name || currentUser.username || "用户";
@@ -156,7 +153,6 @@ async function handleAuthSubmit(event) {
   authSubmitBtn.textContent = authMode === "register" ? "正在注册…" : "正在登录…";
   setAuthError("");
   try {
-    const endpoint = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
     const payload = authMode === "register"
       ? {
         username,
@@ -165,15 +161,9 @@ async function handleAuthSubmit(event) {
         email: authEmail.value.trim(),
       }
       : { username, password };
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(body.detail || (response.status === 401 ? "用户名或密码错误" : `请求失败（${response.status}）`));
-    }
+    const body = authMode === "register"
+      ? await ApiClient.auth.register(payload)
+      : await ApiClient.auth.login(payload);
     authToken = body.access_token;
     currentUser = body.user;
     localStorage.setItem("code_review_token", authToken);
@@ -242,21 +232,8 @@ async function uploadFiles(files, purpose) {
   uploadStatus.textContent = purpose === "knowledge" ? "正在解析并导入知识库…" : "正在解析附件…";
   updateSendState();
 
-  const form = new FormData();
-  files.forEach((file) => form.append("files", file, file.name));
-  form.append("import_to_knowledge", purpose === "knowledge" ? "true" : "false");
   try {
-    const response = await fetch("/api/uploads", {
-      method: "POST",
-      headers: authHeaders(),
-      body: form,
-    });
-    if (response.status === 401) {
-      handleUnauthorized();
-      throw new Error("登录已过期，请重新登录");
-    }
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.detail || `上传失败（${response.status}）`);
+    const body = await ApiClient.uploads.upload(files, purpose === "knowledge");
 
     const results = body.results || [];
     const errors = results.filter((item) => item.status === "error");
@@ -331,7 +308,7 @@ async function newConversation(mode) {
   mainInput.focus();
   // 立即落库：保证刷新或重开浏览器后这个空对话也不会消失
   try {
-    const created = await apiCall("/api/conversations", "POST", {
+    const created = await ApiClient.conversations.create({
       conversation_id: conv.id,
       mode: conv.mode,
       title: conv.title,
@@ -352,7 +329,7 @@ async function selectConversation(id) {
   // 列表里只有元信息，第一次打开时拉取完整消息
   if (!conv.loaded) {
     try {
-      const full = await fetchJson("/api/conversations/" + encodeURIComponent(id));
+      const full = await ApiClient.conversations.get(id);
       conv.mode = normalizeMode(full.mode);
       conv.title = full.title;
       conv.messages = full.messages || [];
@@ -448,7 +425,6 @@ async function send() {
         ? (shortText || (testCode || attachments.length ? "代码审核" : "新的代码审核"))
         : (text.slice(0, 18) || (attachments[0] ? attachments[0].filename.slice(0, 18) : "新的代码生成"));
     }
-    const url = "/api/chat/auto";
     const attachmentIds = attachments.map((item) => item.id);
     const body = mode === "review"
       ? {
@@ -467,7 +443,7 @@ async function send() {
         scope: "generate",
       };
 
-    await streamSSE(url, body, (event) => applyStreamEvent(event, conv, loadingMsg));
+    await ApiClient.chat.auto(body, (event) => applyStreamEvent(event, conv, loadingMsg));
   } catch (err) {
     const idx = conv.messages.indexOf(loadingMsg);
     if (idx !== -1) conv.messages[idx] = { role: "assistant", kind: "error", text: err.message };
@@ -477,40 +453,6 @@ async function send() {
     updateSendState();
   }
 }
-
-/* 读取普通 JSON（用于历史接口、健康检查与当前用户资料） */
-async function fetchJson(url, options) {
-  const opts = Object.assign({}, options || {});
-  opts.headers = authHeaders(opts.headers);
-  const r = await fetch(url, opts);
-  if (r.status === 401) {
-    handleUnauthorized();
-    throw new Error("登录已过期，请重新登录");
-  }
-  const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.detail || "请求失败（" + r.status + "）");
-  return body;
-}
-
-/* 通用带方法的 JSON 请求（用于重命名、删除、资料修改、修改密码） */
-async function apiCall(url, method, payload) {
-  const r = await fetch(url, {
-    method,
-    headers: authHeaders({ "Content-Type": "application/json" }),
-    body: payload === undefined ? undefined : JSON.stringify(payload),
-  });
-  if (r.status === 401) {
-    handleUnauthorized();
-    throw new Error("登录已过期，请重新登录");
-  }
-  const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.detail || "请求失败（" + r.status + "）");
-  return body;
-}
-
-const conversationUrl = (id) => "/api/conversations/" + encodeURIComponent(id);
-const apiRename = (id, title) => apiCall(conversationUrl(id), "PATCH", { title });
-const apiDelete = (id) => apiCall(conversationUrl(id), "DELETE");
 
 /* 统一处理流式事件：阶段更新 / 中断提问 / 最终结果 / 错误 */
 function applyStreamEvent(event, conv, loadingMsg) {
@@ -596,8 +538,7 @@ async function submitAnswers(msg) {
   updateSendState();
   try {
     const firstUser = conv.messages.find((m) => m.role === "user" && m.kind === "text");
-    await streamSSE(
-      "/api/chat/resume",
+    await ApiClient.chat.resume(
       {
         conversation_id: conv.id,
         thread_id: (msg.data && msg.data.thread_id) || "",
@@ -629,42 +570,7 @@ function bindQuestionCards() {
   });
 }
 
-/* 读取 SSE 流：按空行拆分事件，逐条回调 onEvent */
-async function streamSSE(url, body, onEvent) {
-  const r = await fetch(url, {
-    method: "POST",
-    headers: authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(body),
-  });
-  if (r.status === 401) {
-    handleUnauthorized();
-    throw new Error("登录已过期，请重新登录");
-  }
-  if (!r.ok) {
-    const errBody = await r.json().catch(() => ({}));
-    throw new Error(errBody.detail || "请求失败（" + r.status + "）");
-  }
-
-  const reader = r.body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let buffer = "";
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    // SSE 以两个换行分隔事件，最后一段可能不完整，留到下一轮
-    const chunks = buffer.split("\n\n");
-    buffer = chunks.pop();
-    for (const chunk of chunks) {
-      const dataLine = chunk.split("\n").find((l) => l.startsWith("data:"));
-      if (!dataLine) continue;
-      const jsonText = dataLine.slice(5).trim();
-      if (jsonText) onEvent(JSON.parse(jsonText));
-    }
-  }
-}
+/* SSE 读取实现已统一收敛到 web/api.js 的 ApiClient.streamSSE */
 
 /* ============================== 渲染 ============================== */
 function render() {
@@ -763,7 +669,7 @@ async function commitRename(id, rawTitle) {
   // 未持久化的空会话只改本地，首次发送时会带上新标题
   if (conv.persisted) {
     try {
-      await apiRename(id, title);
+      await ApiClient.conversations.rename(id, title);
     } catch (err) {
       window.alert("重命名失败：" + err.message);
     }
@@ -784,7 +690,7 @@ async function deleteConversation(id) {
   const wasCurrent = id === currentId;
   if (conv.persisted) {
     try {
-      await apiDelete(id);
+      await ApiClient.conversations.remove(id);
     } catch (err) {
       window.alert("删除失败：" + err.message);
       return;
@@ -1252,19 +1158,7 @@ function bindExportButtons() {
       btn.disabled = true;
       btn.textContent = "正在打包…";
       try {
-        const response = await fetch(
-          `/api/conversations/${encodeURIComponent(conversation.id)}/export?format=zip&scope=latest`,
-          { headers: authHeaders() }
-        );
-        if (response.status === 401) {
-          handleUnauthorized();
-          throw new Error("登录已过期，请重新登录");
-        }
-        if (!response.ok) {
-          const detail = await response.json().catch(() => ({}));
-          throw new Error(detail.detail || `导出失败（HTTP ${response.status}）`);
-        }
-        const blob = await response.blob();
+        const blob = await ApiClient.conversations.exportZip(conversation.id, "latest");
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = url;
@@ -1329,7 +1223,7 @@ messagesEl.addEventListener("click", (e) => {
 /* ============================== 健康检查 ============================== */
 async function checkHealth() {
   try {
-    const h = await fetchJson("/api/health");
+    const h = await ApiClient.system.health();
     testMode = Boolean(h.test_mode);
     const prefix = h.mode === "local"
       ? "本地模型 · "
@@ -1368,7 +1262,7 @@ async function saveProfile() {
   button.disabled = true;
   setFormMsg(profileMsg, "正在保存…", "");
   try {
-    const updated = await apiCall("/api/auth/me", "PATCH", {
+    const updated = await ApiClient.auth.updateProfile({
       display_name: document.getElementById("profileDisplayName").value.trim(),
       email: document.getElementById("profileEmail").value.trim(),
     });
@@ -1396,7 +1290,7 @@ async function changePassword() {
   button.disabled = true;
   setFormMsg(passwordMsg, "正在修改…", "");
   try {
-    const result = await apiCall("/api/auth/password", "PUT", {
+    const result = await ApiClient.auth.changePassword({
       old_password: oldPassword,
       new_password: newPassword,
     });
@@ -1425,7 +1319,7 @@ async function enterApp() {
   // 先读取测试模式标记，确保首个会话编号也使用正确前缀
   await checkHealth();
   try {
-    const body = await fetchJson("/api/conversations");
+    const body = await ApiClient.conversations.list();
     conversations = (body.conversations || []).map((c) => ({
       ...c, loaded: false, messages: [], persisted: true, customTitle: false,
     }));
@@ -1450,7 +1344,7 @@ async function initApp() {
     return;
   }
   try {
-    currentUser = await fetchJson("/api/auth/me");
+    currentUser = await ApiClient.auth.me();
     await enterApp();
   } catch (error) {
     if (!authToken) return; // 401 已由 handleUnauthorized 处理
