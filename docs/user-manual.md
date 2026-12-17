@@ -377,6 +377,7 @@ GET /api/conversations/{conversation_id}/export?format=zip&scope=all
 python -m pytest -q
 python -m ruff check .
 python -m compileall -q main.py api config graph models prompts services scripts evaluation tests
+node --check web/api.js
 node --check web/app.js
 ```
 

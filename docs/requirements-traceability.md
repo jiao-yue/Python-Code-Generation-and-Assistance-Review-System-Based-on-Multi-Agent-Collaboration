@@ -4,7 +4,7 @@
 
 | 开题报告要求 | 实现位置 | 验证证据 |
 | --- | --- | --- |
-| 会话结果可导出、可复现 | `services/export/export_service.py`、`api/routes.py` 的 `/api/conversations/{id}/export`、`web/app.js` 导出按钮 | `tests/test_export.py` 5 项；ZIP 含 `manifest.json`、`requirement.md`、`versions/round_XX_vYY/`、`final/`；`scope=latest/all` |
+| 会话结果可导出、可复现 | `services/export/export_service.py`、`api/routers/conversations.py` 的 `/api/conversations/{id}/export`、`web/api.js` 与 `web/app.js` 导出按钮 | `tests/test_export.py` 5 项；ZIP 含 `manifest.json`、`requirement.md`、`versions/round_XX_vYY/`、`final/`；`scope=latest/all` |
 | HumanEval、MBPP 与自建任务集 | `evaluation/build_datasets.py`、`evaluation/datasets.py`、`evaluation/datasets/*.jsonl` | 50 + 50 + 10 = 110 题；`python -m evaluation.build_datasets --validate` 全部参考实现通过官方测试；`--humaneval/--mbpp/--jobs` 可扩到 164/974 |
 | G1–G5 消融实验 | `evaluation/runner.py`、`evaluation/run_ablation.py`、`evaluation/metrics.py`、`evaluation/merge_results.py` | 每组语义固定；`--limit/--per-source/--offset/--groups/--samples/--output-dir/--resume` 可复现；任务级 bootstrap 95% CI、分来源汇总；G5=G4+仲裁 |
 | 缺陷检出率与误报率 | `evaluation/build_defect_cases.py`、`evaluation/defect_eval.py`、`evaluation/run_defects.py` | `evaluation/defect_sets/cases.jsonl` 共 50 buggy + 50 clean；按行号 ±1 且视角一致匹配；FPR 只计阻断/主要；支持 `single/views/arbitration` 与 Wilson 95% CI |
@@ -13,9 +13,9 @@
 | 第四路仲裁 | `services/review/review_arbiter.py`、`prompts/chat_prompts.py`、`graph/chat_graph.py` | 同行 ±1 且问题相似度 ≥0.35、跨视角且严重度/类型冲突才触发；无冲突零调用；整组可判误报删除；非法裁决回退保留最严重一条；G5 消融开关 `REVIEW_ARBITRATION` |
 | 静态工具并行 | `services/runtime/chat_workspace.py` | Ruff、Bandit、ast 三工具并行；`REVIEW_PARALLEL=0` 回退顺序执行 |
 | 问题去重与定向修复 | `graph/chat_graph.py` 的 `_dedupe_review_items`、`_assemble_report` | 按“行号 + 问题类型”合并，保留更严重、描述更完整的一条；再过滤低置信度、评分 |
-| FastAPI + SSE + 原生 Web | `main.py`、`api/auth.py`、`api/routes.py`、`api/streaming.py`、`web/index.html`、`web/app.js`、`web/styles.css` | `GET /api/health` 返回 `status=ok`；首页 200，登录页与主界面正常；静态资源 `styles.css?v=20`、`app.js?v=22`；SSE `stage` 携带 `partial` 增量结果、前端逐行揭示；用户右/助手左；浏览器地址 `http://127.0.0.1:8000` |
-| 用户登录与 JWT 鉴权 | `config/settings.py`、`api/auth.py`、`services/auth/security.py`、`services/auth/user_store.py`、`web/index.html`、`web/app.js`、`web/styles.css` | 注册/登录返回标准 HS256 JWT；bcrypt 哈希保存密码；`users` 表与 `chat_conversations.user_id` 在 MySQL 持久化；除健康检查与注册/登录外接口均需 Bearer Token；会话 CRUD 按用户隔离；前端登录/注册/账户设置/退出与 401 自动回登录；`tests/test_auth.py` 5 项 |
-| 本地 Ollama 模型调用 | `config/settings.py`、`services/chat/chat_llm.py`、`api/routes.py`、`web/app.js` | `LLM_PROVIDER=ollama` 时走原生 `/api/chat`，无 Key 仍在线；未配置可用云端 Key 时自动回退 Ollama，`/api/health` 返回 `mode=local`、`fallback_to_ollama=true`；`tests/test_local_provider.py` 6 项 |
+| FastAPI + SSE + 原生 Web | `main.py`、`api/deps.py`、`api/routers/`（system/auth/conversations/uploads/chat）、`api/schemas/`、`api/streaming.py`、`web/index.html`、`web/api.js`、`web/app.js`、`web/styles.css` | `GET /api/health` 返回 `status=ok`；首页 200，登录页与主界面正常；静态资源 `styles.css?v=20`、`api.js?v=1`、`app.js?v=23`；SSE `stage` 携带 `partial` 增量结果、前端逐行揭示；用户右/助手左；浏览器地址 `http://127.0.0.1:8000` |
+| 用户登录与 JWT 鉴权 | `config/settings.py`、`api/deps.py`、`api/routers/auth.py`、`services/auth/security.py`、`services/auth/user_store.py`、`web/index.html`、`web/api.js`、`web/app.js`、`web/styles.css` | 注册/登录返回标准 HS256 JWT；bcrypt 哈希保存密码；`users` 表与 `chat_conversations.user_id` 在 MySQL 持久化；除健康检查与注册/登录外接口均需 Bearer Token；会话 CRUD 按用户隔离；前端登录/注册/账户设置/退出与 401 自动回登录；`tests/test_auth.py` 5 项 |
+| 本地 Ollama 模型调用 | `config/settings.py`、`services/chat/chat_llm.py`、`api/routers/system.py`、`api/routers/chat.py`、`web/api.js`、`web/app.js` | `LLM_PROVIDER=ollama` 时走原生 `/api/chat`，无 Key 仍在线；未配置可用云端 Key 时自动回退 Ollama，`/api/health` 返回 `mode=local`、`fallback_to_ollama=true`；`tests/test_local_provider.py` 6 项 |
 | MySQL 会话与过程留痕 | `services/chat/chat_memory.py`、`services/auth/user_store.py`、`evaluation/store.py` | 新建会话即落库并记录归属用户；刷新不丢失；实验批次与逐题/缺陷指标可写入 |
 | 架构形式化 | `docs/architecture-formalization.md` | 架构图、状态机、状态定义、门禁公式、冲突组定义、职责矩阵与成本上界；与 `chat_graph.py`/`review_arbiter.py` 对齐 |
 | README 与开题报告同步 | `README.md`、`evaluation/README.md`、`evaluation/datasets/SOURCES.md`、开题报告 DOCX | README 已覆盖导出、评测、消融、并行审查、仲裁、实验表、Ollama 接入与自动回退、登录/JWT 鉴权、135 项测试；开题报告已改为 FastAPI/MySQL/G1–G5/110 题/三路并行+仲裁 |
